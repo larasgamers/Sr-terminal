@@ -3493,6 +3493,409 @@ if barstate.islast and showP
     cell(0, 5, "Aviso", color.gray)
     cell(1, 5, secs > 900 ? "Pon 15m o menos" : "No gana sola", #ffb300)
     cell(2, 5, "", color.gray)
+`},{key:`sr-triple-rango-variable`,name:`SR Triple · Perfil de rango variable`,description:`Igual que SR Triple Confirmación, con el perfil de volumen de las velas que ves en pantalla: cambia al mover el gráfico o hacer zoom. Tabla de 1m, 3m y 5m, señales, order blocks y mapa de liquidez estimado. Úsalo para leer el mercado: sus señales pierden en el backtest.`,category:`Multi-timeframe`,language:`pine`,source:`//@version=6
+// SR Triple · Rango variable v1.0 (a partir de SR Triple Confirmación v1.5)
+// Señal: UT Bot (stop dinámico por ATR), idea pública popularizada por QuantNomad.
+// Línea blanca: regresión lineal suavizada, como la línea de señal de "LinReg Candles" (ugurvu).
+// El mapa de liquidez es una ESTIMACIÓN: no son liquidaciones reales.
+// Código escrito desde las fórmulas. La tabla muestra siempre 1m, 3m y 5m, sea cual sea el gráfico.
+indicator("SR Triple · Rango variable", "SR Triple RV", overlay = true, max_labels_count = 500, max_lines_count = 100, max_boxes_count = 500, max_polylines_count = 10, max_bars_back = 5000)
+
+g1 = "1 · Fórmula"
+key   = input.float(2.0, "Sensibilidad", minval = 0.5, step = 0.5, group = g1)
+atrN  = input.int(1, "Periodo ATR", minval = 1, group = g1)
+lrN   = input.int(11, "Regresión lineal", minval = 3, group = g1)
+smN   = input.int(7, "Suavizado de la línea", minval = 1, group = g1)
+g2 = "2 · Temporalidades"
+tf1   = input.timeframe("1", "Primera", group = g2)
+tf2   = input.timeframe("3", "Segunda", group = g2)
+tf3   = input.timeframe("5", "Tercera", group = g2)
+int secs = timeframe.in_seconds()
+nameTf(string t) => t == "60" ? "1h" : t == "120" ? "2h" : t == "240" ? "4h" : t == "D" or t == "1D" ? "1D" : t == "W" or t == "1W" ? "1S" : t == "M" or t == "1M" ? "1M" : t + "m"
+g6 = "Mapa de liquidez (estimado)"
+showM = input.bool(true, "Mostrar mapa", group = g6)
+showC = input.bool(false, "Mostrar perfil y acumulado", group = g6)
+showH = input.bool(true, "Mostrar zonas ya barridas", group = g6)
+l10   = input.bool(false, "10x", group = g6, inline = "l")
+l25   = input.bool(true, "25x", group = g6, inline = "l")
+l50   = input.bool(true, "50x", group = g6, inline = "l")
+l100  = input.bool(false, "100x", group = g6, inline = "l")
+minI  = input.int(35, "Intensidad mínima %", minval = 0, maxval = 95, group = g6, tooltip = "Súbela a 60 u 80 para ver solo las zonas más fuertes.")
+halfH = input.float(12, "Vida media (horas)", minval = 1, group = g6)
+rngP  = input.float(3.5, "Distancia máxima al precio %", minval = 0.5, maxval = 10, step = 0.5, group = g6) / 100
+g5 = "Zonas y volumen"
+showO = input.bool(true, "Mostrar order blocks", group = g5)
+sens  = input.int(28, "Sensibilidad de los order blocks", minval = 1, group = g5) / 100
+maxO  = input.int(2, "Order blocks visibles por lado", minval = 1, maxval = 15, group = g5)
+showV = input.bool(true, "Mostrar perfil de volumen", group = g5, tooltip = "Cambia al mover el gráfico o hacer zoom.")
+vRng  = input.string("Pantalla x3", "Rango del perfil", options = ["Pantalla", "Pantalla x3", "Pantalla x6"], group = g5, tooltip = "Pantalla: solo las velas visibles. x3 y x6: suma velas anteriores, para ver volumen en precios que ahora no se tocan.")
+vRows = input.int(90, "Filas del perfil", minval = 20, maxval = 150, group = g5)
+vWid  = input.int(60, "Ancho del perfil %", minval = 5, maxval = 100, group = g5)
+vHot  = input.int(85, "Resaltar desde % del máximo", minval = 50, maxval = 100, group = g5)
+showR = input.bool(false, "Mostrar extremos de RSI (72 / 28)", group = g5)
+g3 = "3 · Entradas"
+needL = input.bool(true, "Exigir cierre al otro lado de la línea", group = g3)
+needM = input.bool(true, "Exigir las tres temporalidades de acuerdo", group = g3)
+useS  = input.bool(false, "Solo en horario", group = g3, inline = "s")
+sess  = input.session("0830-1130", "", group = g3, inline = "s")
+g4 = "4 · Visual"
+showB = input.bool(true, "Mostrar señales básicas (Long / Short)", group = g4)
+showP = input.bool(true, "Mostrar panel", group = g4)
+posP  = input.string("Abajo derecha", "Posición del panel", options = ["Arriba derecha", "Abajo derecha", "Arriba izquierda", "Abajo izquierda"], group = g4)
+
+UP = #26a69a
+DN = #ef5350
+
+// Devuelve [dirección de la señal, lado de la línea, línea]
+calc() =>
+    float loss = key * ta.rma(ta.tr(true), atrN)
+    var float st = 0.0
+    var int d = 0
+    float p = nz(st[1], 0)
+    float y = nz(close[1], close)
+    st := close > p and y > p ? math.max(p, close - loss) : close < p and y < p ? math.min(p, close + loss) : close > p ? close - loss : close + loss
+    if close > st and y <= p
+        d := 1
+    else if close < st and y >= p
+        d := -1
+    float w = ta.sma(ta.linreg(close, lrN, 0), smN)
+    int side = close > w ? 1 : close < w ? -1 : 0
+    [d, side, w]
+
+[d0, s0, w0] = calc()
+// Lee una temporalidad mayor, igual o menor que la del gráfico. Solo cuentan velas ya cerradas.
+read(string tf) =>
+    int sec = timeframe.in_seconds(tf)
+    string hi = sec >= secs ? tf : timeframe.period
+    // Por encima de 15m no se piden velas de 1m: serían años de datos y el gráfico se quedaría cargando
+    string lo = sec <= secs and secs <= 900 ? tf : timeframe.period
+    [hd, hs, hw] = request.security(syminfo.tickerid, hi, calc())
+    [ld, ls, lw] = request.security_lower_tf(syminfo.tickerid, lo, calc())
+    array<int> lt = request.security_lower_tf(syminfo.tickerid, lo, time)
+    var int d = 0
+    var int k = 0
+    if barstate.isconfirmed
+        if sec >= secs
+            if time + secs * 1000 >= time(hi) + sec * 1000
+                d := nz(hd)
+                k := nz(hs)
+        else if secs <= 900 and lt.size() > 0
+            int des = ld.size() - lt.size()
+            for i = lt.size() - 1 to 0
+                if i + des >= 0 and i + des < ld.size() and lt.get(i) + sec * 1000 <= time + secs * 1000
+                    d := nz(ld.get(i + des))
+                    k := nz(ls.get(i + des))
+                    break
+    [d, k]
+
+[rD1, rS1] = read(tf1)
+[rD2, rS2] = read(tf2)
+[rD3, rS3] = read(tf3)
+// Vela ya cerrada del propio gráfico, igual que en las demás temporalidades
+var int c0 = 0
+var int k0 = 0
+if barstate.isconfirmed
+    c0 := d0
+    k0 := s0
+int d1 = timeframe.in_seconds(tf1) == secs ? c0 : rD1
+int s1 = timeframe.in_seconds(tf1) == secs ? k0 : rS1
+int d2 = timeframe.in_seconds(tf2) == secs ? c0 : rD2
+int s2 = timeframe.in_seconds(tf2) == secs ? k0 : rS2
+int d3 = timeframe.in_seconds(tf3) == secs ? c0 : rD3
+int s3 = timeframe.in_seconds(tf3) == secs ? k0 : rS3
+bool conf = barstate.isconfirmed
+bool flip = d0 != nz(d0[1]) and d0 != 0
+bool inS = not useS or not na(time(timeframe.period, sess + ":23456", "America/New_York"))
+var bool done = false
+bool turn = d1 != nz(d1[1])
+if conf and turn
+    done := false
+bool go = conf and d1 != 0 and not done and inS and (not needL or s1 == d1) and (not needM or (d2 == d1 and s2 == d1 and d3 == d1 and s3 == d1))
+if go
+    done := true
+bool eL = go and d1 > 0
+bool eS = go and d1 < 0
+
+plot(w0, "Línea", color = color.white, linewidth = 2)
+if showB and conf and flip
+    label.new(bar_index, d0 > 0 ? low : high, d0 > 0 ? "Long" : "Short", style = d0 > 0 ? label.style_label_up : label.style_label_down, color = color.new(d0 > 0 ? UP : DN, 60), textcolor = color.white, size = size.tiny)
+if go
+    label.new(bar_index, d1 > 0 ? low : high, d1 > 0 ? "LONG x3" : "SHORT x3", style = d1 > 0 ? label.style_label_up : label.style_label_down, color = d1 > 0 ? UP : DN, textcolor = color.white, size = size.normal)
+    alert((d1 > 0 ? "LONG" : "SHORT") + " " + syminfo.ticker + " a " + str.tostring(close, format.mintick) + " (triple confirmación)", alert.freq_once_per_bar_close)
+alertcondition(eL, "LONG x3", "SR Triple: LONG en {{ticker}} a {{close}}")
+alertcondition(eS, "SHORT x3", "SR Triple: SHORT en {{ticker}} a {{close}}")
+
+// Order blocks: movimiento fuerte de 4 velas; la zona es la última vela contraria previa
+type Zone
+    float top
+    float bot
+    int   from
+var array<Zone> zu = array.new<Zone>()
+var array<Zone> zd = array.new<Zone>()
+var int lastX = -100
+float pc = nz((open - open[4]) / open[4] * 100)
+bool xu = pc > sens and nz(pc[1]) <= sens
+bool xd = pc < -sens and nz(pc[1]) >= -sens
+
+clean(array<Zone> a, int d) =>
+    if a.size() > 0
+        for i = a.size() - 1 to 0
+            Zone z = a.get(i)
+            if d > 0 ? close < z.bot : close > z.top
+                a.remove(i)
+    0
+
+if conf and bar_index > 20
+    clean(zu, 1)
+    clean(zd, -1)
+    if xu or xd
+        if bar_index - lastX > 5
+            for i = 4 to 15
+                if xu ? close[i] < open[i] : close[i] > open[i]
+                    Zone z = Zone.new(high[i], low[i], bar_index - i)
+                    if xu
+                        zu.push(z)
+                    else
+                        zd.push(z)
+                    break
+            if zu.size() > 60
+                zu.shift()
+            if zd.size() > 60
+                zd.shift()
+        lastX := bar_index
+
+float rs = ta.rsi(close, 14)
+plotshape(showR and ta.crossover(rs, 28), "RSI sale de sobreventa", shape.triangleup, location.belowbar, UP, size = size.tiny)
+plotshape(showR and ta.crossunder(rs, 72), "RSI sale de sobrecompra", shape.triangledown, location.abovebar, DN, size = size.tiny)
+
+// ───── Mapa de liquidez: posiciones estimadas por volumen y apalancamiento ─────
+type Bin
+    float w
+    int   born
+type Old
+    int   k
+    float w
+    int   a
+    int   b
+var map<int, Bin> lo_ = map.new<int, Bin>()
+var map<int, Bin> sh_ = map.new<int, Bin>()
+var array<Old> old = array.new<Old>()
+var float bs = na
+var float gr = 1.0
+if na(bs)
+    bs := math.max(close * 0.0005, syminfo.mintick)
+int half = math.max(20, int(halfH * 3600 / timeframe.in_seconds()))
+kb(float p) => int(math.floor(p / bs))
+
+put(map<int, Bin> m, float p, float w) =>
+    int k = kb(p)
+    Bin b = m.get(k)
+    m.put(k, na(b) ? Bin.new(w, bar_index) : Bin.new(b.w + w, b.born))
+    0
+
+lever(float x, float wl, float ws) =>
+    float q = 1.0 / x - 0.004
+    put(lo_, hlc3 * (1 - q), wl)
+    put(sh_, hlc3 * (1 + q), ws)
+    0
+
+eat(map<int, Bin> m, int k) =>
+    Bin b = m.get(k)
+    if not na(b)
+        old.push(Old.new(k, b.w / gr, b.born, bar_index))
+        if old.size() > 400
+            old.shift()
+        m.remove(k)
+    0
+
+if conf
+    gr := gr * math.pow(2.0, 1.0 / half)
+    float hl = high - low
+    float bshare = hl > 0 ? 0.25 + 0.5 * (close - low) / hl : 0.5
+    float wl = nz(volume) * bshare * gr
+    float ws = nz(volume) * (1 - bshare) * gr
+    if nz(volume) > 0
+        if l10
+            lever(10, wl, ws)
+        if l25
+            lever(25, wl, ws)
+        if l50
+            lever(50, wl, ws)
+        if l100
+            lever(100, wl, ws)
+    int k1 = kb(low)
+    int k2 = kb(high)
+    if k2 - k1 < 1000
+        for k = k1 to k2
+            eat(lo_, k)
+            eat(sh_, k)
+
+heat(float x) =>
+    x < 0.35 ? color.from_gradient(x, 0, 0.35, color.new(#0d1bb5, 45), color.new(#1e88e5, 30)) : x < 0.6 ? color.from_gradient(x, 0.35, 0.6, color.new(#1e88e5, 30), color.new(#43a047, 20)) : x < 0.8 ? color.from_gradient(x, 0.6, 0.8, color.new(#43a047, 20), color.new(#fdd835, 10)) : color.from_gradient(x, 0.8, 1.0, color.new(#fdd835, 10), color.new(#e53935, 0))
+
+var polyline pUp = na
+var polyline pDn = na
+var float bestU = na
+var float bestD = na
+
+var array<box> bx = array.new<box>()
+drawZ(array<Zone> a, int d) =>
+    int n = a.size()
+    if n > 0
+        for i = math.max(0, n - maxO) to n - 1
+            Zone z = a.get(i)
+            color c = d > 0 ? #64c4ac : #506cd3
+            bx.push(box.new(math.max(z.from, bar_index - 450), z.top, bar_index + 20, z.bot, border_color = c, bgcolor = color.new(c, 85), text = d > 0 ? "OB compra" : "OB venta", text_color = c, text_size = size.tiny, text_halign = text.align_right))
+    0
+
+if barstate.islast
+    for b in bx
+        b.delete()
+    bx.clear()
+    polyline.delete(pUp)
+    polyline.delete(pDn)
+    int k0 = kb(close)
+    int span = math.min(140, int(math.ceil(close * rngP / bs)))
+    float top = 0.0
+    float mu = 0.0
+    float md = 0.0
+    bestU := na
+    bestD := na
+    for i = 0 to span
+        Bin a = sh_.get(k0 + i)
+        Bin b = lo_.get(k0 - i)
+        if not na(a)
+            if a.w > mu
+                mu := a.w
+                bestU := (k0 + i + 0.5) * bs
+        if not na(b)
+            if b.w > md
+                md := b.w
+                bestD := (k0 - i + 0.5) * bs
+    top := math.max(mu, md)
+    if showM and top > 0
+        if showH and old.size() > 0
+            int c0 = 0
+            for i = old.size() - 1 to 0
+                Old z = old.get(i)
+                float x = math.min(z.w / (top / gr), 1)
+                if x * 100 >= math.max(minI, 35) and z.b > bar_index - 450 and z.b > z.a and c0 < 110
+                    bx.push(box.new(math.max(z.a, bar_index - 450), (z.k + 1) * bs, z.b, z.k * bs, border_color = na, bgcolor = color.new(heat(x), 55)))
+                    c0 += 1
+        array<chart.point> pu = array.new<chart.point>()
+        array<chart.point> pd = array.new<chart.point>()
+        float su = 0.0
+        float sd_ = 0.0
+        for i = 0 to span
+            Bin a = sh_.get(k0 + i)
+            Bin b = lo_.get(k0 - i)
+            su += na(a) ? 0 : a.w
+            sd_ += na(b) ? 0 : b.w
+        float tot = math.max(su, sd_)
+        su := 0.0
+        sd_ := 0.0
+        for i = 0 to span
+            for q = 0 to 1
+                int k = q == 0 ? k0 + i : k0 - i
+                Bin b = q == 0 ? sh_.get(k) : lo_.get(k)
+                if not na(b)
+                    float x = math.min(b.w / top, 1)
+                    if q == 0
+                        su += b.w
+                    else
+                        sd_ += b.w
+                    if x * 100 >= minI
+                        bx.push(box.new(math.max(b.born, bar_index - 450), (k + 1) * bs, bar_index, k * bs, border_color = na, bgcolor = heat(x)))
+                        if showC
+                            bx.push(box.new(bar_index + 65 - math.max(1, int(x * 35)), (k + 0.85) * bs, bar_index + 65, (k + 0.15) * bs, border_color = na, bgcolor = color.new(#2196f3, 35)))
+            if showC and tot > 0
+                pu.push(chart.point.from_index(bar_index + 65 - int(su / tot * 38), (k0 + i + 0.5) * bs))
+                pd.push(chart.point.from_index(bar_index + 65 - int(sd_ / tot * 38), (k0 - i + 0.5) * bs))
+        if showC and pu.size() > 1
+            pUp := polyline.new(pu, line_color = DN, line_width = 2)
+            pDn := polyline.new(pd, line_color = UP, line_width = 2)
+    if showO
+        drawZ(zu, 1)
+        drawZ(zd, -1)
+    // Perfil de rango variable: depende de lo que se ve en pantalla
+    if showV
+        int tL = chart.left_visible_bar_time
+        int tR = chart.right_visible_bar_time
+        int iR = -1
+        int iL = -1
+        float hi = na
+        float lo = na
+        for i = 0 to math.min(bar_index, 4900)
+            if time[i] < tL
+                break
+            if time[i] <= tR
+                if iR < 0
+                    iR := i
+                iL := i
+                hi := na(hi) ? high[i] : math.max(hi, high[i])
+                lo := na(lo) ? low[i] : math.min(lo, low[i])
+        if iR >= 0 and iL > iR and hi > lo
+            int nv = iL - iR + 1
+            int mult = vRng == "Pantalla" ? 1 : vRng == "Pantalla x3" ? 3 : 6
+            int iE = math.min(math.min(bar_index, 4900), iR + nv * mult - 1)
+            float ext = mult == 1 ? 0.0 : (hi - lo) * 0.5
+            float p0 = lo - ext
+            float stp = (hi - lo + 2 * ext) / vRows
+            array<float> vp = array.new<float>(vRows, 0.0)
+            for i = iR to iE
+                float hb = high[i]
+                float lb = low[i]
+                if hb >= p0 and lb < hi + ext
+                    int a = int(math.floor((lb - p0) / stp))
+                    int b = int(math.floor((hb - p0) / stp))
+                    float vv = nz(volume[i]) / (b - a + 1)
+                    for k = math.max(0, a) to math.min(vRows - 1, b)
+                        vp.set(k, vp.get(k) + vv)
+            float mx = vp.max()
+            if mx > 0
+                int xr = iR == 0 ? bar_index + math.min(10, int(nv * 0.05)) : bar_index - iR
+                float wid = math.max(3, (nv + xr - bar_index + iR) * vWid / 100.0)
+                for k = 0 to vRows - 1
+                    float x = vp.get(k) / mx
+                    int len = int(math.round(x * wid))
+                    if len > 0
+                        bx.push(box.new(xr - len, p0 + (k + 0.85) * stp, xr, p0 + (k + 0.15) * stp, border_color = na, bgcolor = x * 100 >= vHot ? color.new(#c98a4b, 45) : color.new(#9aa3b5, 68)))
+
+var table tb = table.new(posP == "Arriba derecha" ? position.top_right : posP == "Abajo derecha" ? position.bottom_right : posP == "Arriba izquierda" ? position.top_left : position.bottom_left, 3, 8, bgcolor = color.new(#10141c, 10), border_color = color.new(color.gray, 70), border_width = 1)
+cell(int c, int r, string t, color k) =>
+    table.cell(tb, c, r, t, text_color = k, text_size = size.small, text_halign = text.align_left)
+    0
+txt(int d) => d > 0 ? "Long" : d < 0 ? "Short" : "—"
+sd(int d) => d > 0 ? "Encima" : d < 0 ? "Debajo" : "—"
+col(int d) => d > 0 ? UP : d < 0 ? DN : color.gray
+if barstate.islast and showP
+    cell(0, 0, "SR Triple", color.white)
+    cell(1, 0, "Señal", color.gray)
+    cell(2, 0, "Línea", color.gray)
+    cell(0, 1, nameTf(tf1), color.white)
+    cell(1, 1, txt(d1), col(d1))
+    cell(2, 1, sd(s1), col(s1))
+    cell(0, 2, nameTf(tf2), color.white)
+    cell(1, 2, txt(d2), col(d2))
+    cell(2, 2, sd(s2), col(s2))
+    cell(0, 3, nameTf(tf3), color.white)
+    cell(1, 3, txt(d3), col(d3))
+    cell(2, 3, sd(s3), col(s3))
+    int up = (d1 > 0 and s1 > 0 ? 1 : 0) + (d2 > 0 and s2 > 0 ? 1 : 0) + (d3 > 0 and s3 > 0 ? 1 : 0)
+    int dw = (d1 < 0 and s1 < 0 ? 1 : 0) + (d2 < 0 and s2 < 0 ? 1 : 0) + (d3 < 0 and s3 < 0 ? 1 : 0)
+    int side = up == 3 ? 1 : dw == 3 ? -1 : 0
+    cell(0, 4, "Acuerdo", color.white)
+    cell(1, 4, str.tostring(math.max(up, dw)) + " de 3", side != 0 ? col(side) : color.gray)
+    cell(2, 4, side != 0 ? txt(side) : "Esperar", side != 0 ? col(side) : color.gray)
+    cell(0, 6, "Liquidez arriba", color.gray)
+    cell(1, 6, na(bestU) ? "—" : str.tostring(bestU, format.mintick), DN)
+    cell(2, 6, na(bestU) ? "" : "+" + str.tostring((bestU / close - 1) * 100, "0.00") + "%", DN)
+    cell(0, 7, "Liquidez abajo", color.gray)
+    cell(1, 7, na(bestD) ? "—" : str.tostring(bestD, format.mintick), UP)
+    cell(2, 7, na(bestD) ? "" : str.tostring((bestD / close - 1) * 100, "0.00") + "%", UP)
+    cell(0, 5, "Aviso", color.gray)
+    cell(1, 5, secs > 900 ? "Pon 15m o menos" : "No gana sola", #ffb300)
+    cell(2, 5, "", color.gray)
 `},{key:`sr-liquidez-pro`,name:`SR Liquidez Pro · mapa de zonas`,description:`Zonas de liquidez, rupturas y retesteos. Úsalo solo como mapa: sus entradas pierden en el backtest.`,category:`Otros`,language:`pine`,source:`//@version=6
 // SR Liquidez Pro v1.3
 // Mapa de liquidaciones ESTIMADO + ruptura, retesteo y confirmación en 1 minuto.
@@ -8758,7 +9161,7 @@ toParent({ __oc: 'ready' });
             <li>Solo recibe las velas del gráfico y devuelve gráficos.</li>
             <li>Puedes detenerlo en cualquier momento con «Detener»; si queda bloqueado más de ${_Z/1e3} s se detiene solo.</li>
           </ul>
-          <p class="oc-muted">Ejecuta solo código que entiendas o de fuentes en las que confíes. El permiso vale para este código exacto: si lo modificas, se volverá a pedir.</p>`;let o=document.createElement(`div`);o.className=`oc-dialog-actions`;let s=document.createElement(`button`);s.className=`oc-btn`,s.textContent=`Cancelar`;let c=document.createElement(`button`);c.className=`oc-btn oc-btn-danger`,c.textContent=`Entiendo el riesgo, ejecutar`,o.append(s,c);let l=e=>{i||(i=!0,u.hide(),setTimeout(()=>u.destroy(),300),e?d8e(t).then(()=>r(!0)):r(!1))},u=new r0({title:`Permiso para ejecutar JavaScript`,content:a,footer:o,host:e,onOpenChange:e=>{e||l(!1)}});s.onclick=()=>l(!1),c.onclick=()=>l(!0),u.show()})}var MZ=new Map,f8e=e=>MZ.get(e);async function NZ(e,t,n){let r=SZ(t,n.language);if(r)return{ok:!1,handle:null,error:r};let i=xZ(t),a=n.id??`oc-`+w4(),o=await e.runIndicator(t,{id:a,language:n.language,inputs:n.inputs,props:n.props,...n.language===`pinets-js`?{overlay:i.overlay,title:i.title}:{}});return o.ok&&o.handle?(n.libId&&MZ.set(o.handle.id,n.libId),{ok:!0,handle:o.handle,error:null}):{ok:!1,handle:null,error:o.error?.message??`Error desconocido al ejecutar el script.`}}async function PZ(e,t){let n=SZ(t,e.language??`pine`);if(n)return{ok:!1,handle:e,error:n};let r=await e.updateCode(t);return r.ok?{ok:!0,handle:e,error:null}:{ok:!1,handle:e,error:r.error?.message??`No se pudo actualizar el indicador.`}}var FZ=e=>e.indicators().filter(e=>e.id.startsWith(`oc-`)&&typeof e.source==`string`),IZ=e=>e.source?xZ(e.source).title:e.title,LZ=null,RZ=[`Tendencia`,`Momentum`,`Volatilidad`,`Volumen`,`Señales`,`Estrategias`,`Multi-timeframe`,`Otros`],zZ=`library`,BZ=new T4,VZ=null;function HZ(e){let t=e;if(!t||typeof t.source!=`string`||typeof t.name!=`string`)return null;let n=Date.now();return{id:typeof t.id==`string`&&t.id?t.id:w4(`s`),name:t.name.slice(0,120)||`Sin título`,description:typeof t.description==`string`?t.description.slice(0,500):``,source:t.source,language:t.language===`pinets-js`?`pinets-js`:`pine`,category:typeof t.category==`string`&&t.category?t.category:`Otros`,favorite:t.favorite===!0,createdAt:typeof t.createdAt==`number`?t.createdAt:n,updatedAt:typeof t.updatedAt==`number`?t.updatedAt:n,...typeof t.exampleKey==`string`?{exampleKey:t.exampleKey}:{}}}function UZ(){if(!VZ){let e=x4(zZ,null);e===null?(VZ=[],JZ(!1)):(VZ=(Array.isArray(e)?e:[]).map(HZ).filter(e=>e!==null),g8e(VZ))}return VZ}function WZ(){S4(zZ,VZ),BZ.emit()}var GZ=e=>UZ().find(t=>t.id===e);function KZ(e){let t=Date.now(),n=xZ(e.source),r={id:w4(`s`),name:e.name?.trim()||n.title,description:e.description??``,source:e.source,language:e.language,category:e.category??(n.kind===`strategy`?`Estrategias`:`Otros`),favorite:e.favorite??!1,createdAt:t,updatedAt:t,...e.exampleKey?{exampleKey:e.exampleKey}:{}};return UZ().unshift(r),WZ(),r}function qZ(e,t){let n=GZ(e);if(n)return Object.assign(n,t,{updatedAt:Date.now()}),WZ(),n}function p8e(e){VZ=UZ().filter(t=>t.id!==e),WZ()}function m8e(e){let t=GZ(e);if(t)return KZ({...t,name:`${t.name} (copia)`,favorite:!1,exampleKey:void 0})}var h8e={"sr-breakout-pro":6,"sr-breakout-pro-v2":6,"sr-breakout-pro-v3":5,"sr-osc-pro":1,"sr-indices-pro":1,"sr-smart-money-v6":1,"sr-liquidez-pro":1,"sr-triple-confirmacion":2,"sr-ondas":1,"sr-tendencia-4-24":2};function g8e(e){let t=!1;for(let[n,r]of Object.entries(h8e)){let i=x4(`lib.seeded.${n}`,0);if((i===!0?1:typeof i==`number`?i:0)>=r)continue;S4(`lib.seeded.${n}`,r);let a=uZ.find(e=>e.key===n);if(!a)continue;let o=Date.now(),s=e.find(e=>e.exampleKey===n);s?s.updatedAt===s.createdAt&&(Object.assign(s,{name:a.name,description:a.description,source:a.source,updatedAt:o,createdAt:o}),t=!0):(e.unshift({id:w4(`s`),name:a.name,description:a.description,source:a.source,language:a.language,category:a.category,favorite:!0,createdAt:o,updatedAt:o,exampleKey:a.key}),t=!0)}t&&S4(zZ,e)}function JZ(e=!0){let t=VZ??UZ(),n=new Set(t.map(e=>e.exampleKey).filter(Boolean)),r=Date.now(),i=0;for(let e of[...uZ].reverse())n.has(e.key)||(t.unshift({id:w4(`s`),name:e.name,description:e.description,source:e.source,language:e.language,category:e.category,favorite:e.key===`demo`,createdAt:r,updatedAt:r,exampleKey:e.key}),i++);return VZ=t,e?WZ():S4(zZ,VZ),i}var _8e=()=>UZ().map(e=>({...e}));function v8e(e){if(!Array.isArray(e))return 0;let t=0;for(let n of e){let e=HZ(n);if(!e)continue;let r=UZ().findIndex(t=>t.id===e.id);r>=0?UZ()[r]=e:UZ().push(e),t++}return WZ(),t}var YZ=e=>e===`pinets-js`?`.js`:`.pine`,XZ=e=>e.normalize(`NFKD`).replace(/[^\w\- .()]+/g,``).trim().replace(/\s+/g,`_`).slice(0,80)||`script`;function ZZ(e,t){return/\.(js|ts|mjs)$/i.test(e)?`pinets-js`:/\.pine$/i.test(e)?`pine`:xZ(t).version===null?`pinets-js`:`pine`}var y8e=null;function b8e(){return y8e??=gZ(()=>import(`./monaco-setup-CW-2AzFp.js`).then(e=>e.setupMonaco()),__vite__mapDeps([0,1]))}var QZ=160,x8e=class{ctx;root;undock=null;monaco=null;editor=null;doc;savedSource;lastError=null;maximized=!1;hiddenByFullscreen=!1;nameEl;dirtyEl;modeSel;codeEl;consoleEl;linkEl;fallback;errorSub=null;saveTimer=0;constructor(e){this.ctx=e;let t=x4(`editorDoc`,null);this.doc=t&&typeof t.source==`string`?t:{name:`Mi indicador`,language:`pine`,source:dZ},this.savedSource=this.doc.libId?GZ(this.doc.libId)?.source??``:``,this.nameEl=F(`span.oc-ed-name`,{title:`Nombre del script`}),this.dirtyEl=F(`span.oc-ed-dirty`,{title:`Cambios sin guardar en la biblioteca`,text:`●`}),this.linkEl=F(`span.oc-ed-link`),this.modeSel=F(`select.oc-select`,{"aria-label":`Modo de ejecución`,"data-testid":`editor-mode`});for(let e of[`pine`,`pinets-js`])this.modeSel.append(F(`option`,{value:e,text:bZ[e]}));this.modeSel.addEventListener(`change`,()=>this.setLanguage(this.modeSel.value)),this.codeEl=F(`div.oc-ed-code`,{"data-testid":`editor-code`}),this.fallback=F(`textarea.oc-ed-fallback`,{spellcheck:`false`,"aria-label":`Código`}),this.consoleEl=F(`div.oc-ed-console`,{role:`log`,"aria-live":`polite`,"data-testid":`editor-console`});let n=F(`div.oc-ed-resize`,{title:`Arrastra para cambiar la altura`});this.wireResize(n);let r=F(`div.oc-ed-bar`,{},F(`div.oc-ed-group`,{},A4(`oc-code`),this.nameEl,this.dirtyEl,this.modeSel,this.linkEl),F(`div.oc-ed-group`,{},j4(`Nuevo script`,{text:`Nuevo`,onClick:()=>void this.newDoc(),testid:`ed-new`}),j4(`Abrir de «Mis indicadores»`,{text:`Abrir`,onClick:()=>void this.openFromLibrary(),testid:`ed-open`}),j4(`Guardar en «Mis indicadores» (Ctrl+S)`,{text:`Guardar`,onClick:()=>void this.saveToLibrary(),testid:`ed-save`}),j4(`Duplicar como un script nuevo`,{text:`Duplicar`,onClick:()=>void this.duplicate()}),j4(`Renombrar`,{text:`Renombrar`,onClick:()=>void this.rename()}),j4(`Importar archivo .pine / .js`,{text:`Importar`,onClick:()=>void this.importFiles()}),j4(`Exportar a archivo`,{text:`Exportar`,onClick:()=>this.exportFile()})),F(`div.oc-ed-group`,{},j4(`Ejecutar: agrega o actualiza el indicador vinculado (Ctrl+Enter)`,{icon:`oc-play`,text:`Ejecutar`,cls:`oc-btn-primary`,onClick:()=>void this.run(),testid:`ed-run`}),j4(`Agregar una instancia nueva al gráfico`,{icon:`oc-plus`,text:`Agregar al gráfico`,onClick:()=>void this.addNew(),testid:`ed-add`}),j4(`Actualizar el indicador vinculado con este código`,{text:`Actualizar indicador`,onClick:()=>void this.updateLinked(),testid:`ed-update`}),j4(`Eliminar del gráfico el indicador vinculado`,{icon:`oc-trash`,text:`Eliminar del gráfico`,onClick:()=>this.removeLinked(),testid:`ed-remove`}),j4(`Detener la ejecución de scripts de este modo`,{icon:`oc-stop`,text:`Detener`,onClick:()=>this.stop(),testid:`ed-stop`})),F(`div.oc-ed-group`,{},j4(`Copia un prompt para convertir este código a PineTS con una IA`,{icon:`oc-ai`,text:`Adaptar con IA`,cls:`oc-btn-ai`,onClick:()=>void this.adaptWithAi(),testid:`ed-ai`}),j4(`Abrir ChatGPT en una pestaña nueva`,{text:`ChatGPT`,onClick:()=>window.open(lZ.chatgpt,`_blank`,`noopener,noreferrer`)}),j4(`Abrir Claude en una pestaña nueva`,{text:`Claude`,onClick:()=>window.open(lZ.claude,`_blank`,`noopener,noreferrer`)})),F(`div.oc-ed-group.oc-ed-right`,{},j4(`Maximizar / restaurar`,{text:`⤢`,onClick:()=>this.toggleMaximize()}),j4(`Ocultar editor`,{text:`✕`,onClick:()=>this.close(),testid:`ed-close`}))),i=F(`div.oc-ed-main`,{},this.codeEl,this.consoleEl);this.root=F(`div.oc-editor`,{"data-testid":`pine-editor`},n,r,i),this.root.style.height=`${Math.max(QZ,x4(`editorHeight`,300))}px`,this.root.addEventListener(`keydown`,e=>{(e.ctrlKey||e.metaKey)&&e.key===`Enter`?(e.preventDefault(),this.run()):(e.ctrlKey||e.metaKey)&&(e.key===`s`||e.key===`S`)&&(e.preventDefault(),this.saveToLibrary())}),this.paintHeader(),this.log(`info`,`Editor listo · PineTS ${v4.pinets}. Modo «Pine Script»: v5/v6 nativo. Modo «PineTS (JavaScript)»: requiere tu permiso y corre aislado.`),e.fullscreen.onDidChange(e=>{e&&this.isOpen?(this.hiddenByFullscreen=!0,this.detach()):!e&&this.hiddenByFullscreen&&(this.hiddenByFullscreen=!1,this.attach())})}get isOpen(){return this.undock!==null}attach(){this.undock||(this.undock=this.ctx.dockStrip(this.root,{position:`above-bottombar`}),this.maximized&&this.undock.cover(!0),this.ensureEditor(),requestAnimationFrame(()=>this.editor?.layout()))}detach(){this.undock?.(),this.undock=null}open(){this.attach(),S4(`editorOpen`,!0),setTimeout(()=>this.editor?.focus(),50)}close(){this.persistDoc(),this.detach(),S4(`editorOpen`,!1)}toggle(){this.isOpen?this.close():this.open()}toggleMaximize(){this.maximized=!this.maximized,this.undock?.cover(this.maximized),requestAnimationFrame(()=>this.editor?.layout())}wireResize(e){e.addEventListener(`pointerdown`,e=>{e.preventDefault();let t=e.clientY,n=this.root.getBoundingClientRect().height,r=e=>{let r=Math.min(window.innerHeight-160,Math.max(QZ,n+(t-e.clientY)));this.root.style.height=`${r}px`,this.editor?.layout()},i=()=>{window.removeEventListener(`pointermove`,r),window.removeEventListener(`pointerup`,i),S4(`editorHeight`,Math.round(this.root.getBoundingClientRect().height))};window.addEventListener(`pointermove`,r),window.addEventListener(`pointerup`,i)})}async ensureEditor(){if(!(this.editor||this.monaco)){this.codeEl.append(F(`div.oc-ed-loading`,{text:`Cargando editor…`}));try{let e=await b8e();this.monaco=e,this.codeEl.replaceChildren(),this.editor=e.editor.create(this.codeEl,{value:this.doc.source,language:this.monacoLanguage(),theme:document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`,automaticLayout:!0,minimap:{enabled:!1},fontSize:13,fontFamily:`'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace`,tabSize:4,insertSpaces:!0,scrollBeyondLastLine:!1,renderWhitespace:`selection`,lineNumbers:`on`,wordWrap:`off`,fixedOverflowWidgets:!0}),this.editor.onDidChangeModelContent(()=>{this.doc.source=this.editor.getValue(),this.paintHeader(),window.clearTimeout(this.saveTimer),this.saveTimer=window.setTimeout(()=>this.persistDoc(),600)}),new MutationObserver(()=>{e.editor.setTheme(document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`)}).observe(document.documentElement,{attributes:!0,attributeFilter:[`data-oc-theme`]})}catch(e){console.error(`[editor] Monaco no cargó`,e),this.codeEl.replaceChildren(this.fallback),this.fallback.value=this.doc.source,this.fallback.addEventListener(`input`,()=>{this.doc.source=this.fallback.value,this.paintHeader(),this.persistDoc()}),this.log(`warn`,`No se pudo cargar Monaco; se usa un editor de texto simple.`)}}}monacoLanguage(){return this.doc.language===`pinets-js`?`javascript`:`pine`}source(){return this.editor?this.editor.getValue():this.fallback.isConnected?this.fallback.value:this.doc.source}setSource(e){if(this.doc.source=e,this.editor){let t=this.editor.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.editor.setValue(e)}else this.fallback.value=e;this.clearMarkers()}setLanguage(e){this.doc.language=e;let t=this.editor?.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.paintHeader(),this.persistDoc();let n=SZ(this.source(),e);n&&this.log(`warn`,n)}persistDoc(){this.doc.source=this.source(),S4(`editorDoc`,this.doc)}loadDoc(e){this.doc={...e},this.savedSource=e.libId?GZ(e.libId)?.source??``:``,this.modeSel.value=e.language,this.setSource(e.source),this.lastError=null,this.paintHeader(),this.persistDoc(),this.isOpen||this.open()}linked(){return this.doc.linkedId?this.ctx.chart.indicators().find(e=>e.id===this.doc.linkedId)??null:null}paintHeader(){this.nameEl.textContent=this.doc.name,this.modeSel.value=this.doc.language;let e=!this.doc.libId||this.source()!==this.savedSource;this.dirtyEl.style.visibility=e?`visible`:`hidden`;let t=this.linked();this.linkEl.textContent=t?`vinculado: ${xZ(t.source??``).title}`:`sin vincular al gráfico`,this.linkEl.classList.toggle(`on`,!!t)}async confirmDiscard(){return!(this.doc.libId?this.source()!==this.savedSource:this.source().trim()!==``&&this.source()!==`//@version=6
+          <p class="oc-muted">Ejecuta solo código que entiendas o de fuentes en las que confíes. El permiso vale para este código exacto: si lo modificas, se volverá a pedir.</p>`;let o=document.createElement(`div`);o.className=`oc-dialog-actions`;let s=document.createElement(`button`);s.className=`oc-btn`,s.textContent=`Cancelar`;let c=document.createElement(`button`);c.className=`oc-btn oc-btn-danger`,c.textContent=`Entiendo el riesgo, ejecutar`,o.append(s,c);let l=e=>{i||(i=!0,u.hide(),setTimeout(()=>u.destroy(),300),e?d8e(t).then(()=>r(!0)):r(!1))},u=new r0({title:`Permiso para ejecutar JavaScript`,content:a,footer:o,host:e,onOpenChange:e=>{e||l(!1)}});s.onclick=()=>l(!1),c.onclick=()=>l(!0),u.show()})}var MZ=new Map,f8e=e=>MZ.get(e);async function NZ(e,t,n){let r=SZ(t,n.language);if(r)return{ok:!1,handle:null,error:r};let i=xZ(t),a=n.id??`oc-`+w4(),o=await e.runIndicator(t,{id:a,language:n.language,inputs:n.inputs,props:n.props,...n.language===`pinets-js`?{overlay:i.overlay,title:i.title}:{}});return o.ok&&o.handle?(n.libId&&MZ.set(o.handle.id,n.libId),{ok:!0,handle:o.handle,error:null}):{ok:!1,handle:null,error:o.error?.message??`Error desconocido al ejecutar el script.`}}async function PZ(e,t){let n=SZ(t,e.language??`pine`);if(n)return{ok:!1,handle:e,error:n};let r=await e.updateCode(t);return r.ok?{ok:!0,handle:e,error:null}:{ok:!1,handle:e,error:r.error?.message??`No se pudo actualizar el indicador.`}}var FZ=e=>e.indicators().filter(e=>e.id.startsWith(`oc-`)&&typeof e.source==`string`),IZ=e=>e.source?xZ(e.source).title:e.title,LZ=null,RZ=[`Tendencia`,`Momentum`,`Volatilidad`,`Volumen`,`Señales`,`Estrategias`,`Multi-timeframe`,`Otros`],zZ=`library`,BZ=new T4,VZ=null;function HZ(e){let t=e;if(!t||typeof t.source!=`string`||typeof t.name!=`string`)return null;let n=Date.now();return{id:typeof t.id==`string`&&t.id?t.id:w4(`s`),name:t.name.slice(0,120)||`Sin título`,description:typeof t.description==`string`?t.description.slice(0,500):``,source:t.source,language:t.language===`pinets-js`?`pinets-js`:`pine`,category:typeof t.category==`string`&&t.category?t.category:`Otros`,favorite:t.favorite===!0,createdAt:typeof t.createdAt==`number`?t.createdAt:n,updatedAt:typeof t.updatedAt==`number`?t.updatedAt:n,...typeof t.exampleKey==`string`?{exampleKey:t.exampleKey}:{}}}function UZ(){if(!VZ){let e=x4(zZ,null);e===null?(VZ=[],JZ(!1)):(VZ=(Array.isArray(e)?e:[]).map(HZ).filter(e=>e!==null),g8e(VZ))}return VZ}function WZ(){S4(zZ,VZ),BZ.emit()}var GZ=e=>UZ().find(t=>t.id===e);function KZ(e){let t=Date.now(),n=xZ(e.source),r={id:w4(`s`),name:e.name?.trim()||n.title,description:e.description??``,source:e.source,language:e.language,category:e.category??(n.kind===`strategy`?`Estrategias`:`Otros`),favorite:e.favorite??!1,createdAt:t,updatedAt:t,...e.exampleKey?{exampleKey:e.exampleKey}:{}};return UZ().unshift(r),WZ(),r}function qZ(e,t){let n=GZ(e);if(n)return Object.assign(n,t,{updatedAt:Date.now()}),WZ(),n}function p8e(e){VZ=UZ().filter(t=>t.id!==e),WZ()}function m8e(e){let t=GZ(e);if(t)return KZ({...t,name:`${t.name} (copia)`,favorite:!1,exampleKey:void 0})}var h8e={"sr-breakout-pro":6,"sr-breakout-pro-v2":6,"sr-breakout-pro-v3":5,"sr-osc-pro":1,"sr-indices-pro":1,"sr-smart-money-v6":1,"sr-liquidez-pro":1,"sr-triple-confirmacion":2,"sr-ondas":1,"sr-tendencia-4-24":2,"sr-triple-rango-variable":1};function g8e(e){let t=!1;for(let[n,r]of Object.entries(h8e)){let i=x4(`lib.seeded.${n}`,0);if((i===!0?1:typeof i==`number`?i:0)>=r)continue;S4(`lib.seeded.${n}`,r);let a=uZ.find(e=>e.key===n);if(!a)continue;let o=Date.now(),s=e.find(e=>e.exampleKey===n);s?s.updatedAt===s.createdAt&&(Object.assign(s,{name:a.name,description:a.description,source:a.source,updatedAt:o,createdAt:o}),t=!0):(e.unshift({id:w4(`s`),name:a.name,description:a.description,source:a.source,language:a.language,category:a.category,favorite:!0,createdAt:o,updatedAt:o,exampleKey:a.key}),t=!0)}t&&S4(zZ,e)}function JZ(e=!0){let t=VZ??UZ(),n=new Set(t.map(e=>e.exampleKey).filter(Boolean)),r=Date.now(),i=0;for(let e of[...uZ].reverse())n.has(e.key)||(t.unshift({id:w4(`s`),name:e.name,description:e.description,source:e.source,language:e.language,category:e.category,favorite:e.key===`demo`,createdAt:r,updatedAt:r,exampleKey:e.key}),i++);return VZ=t,e?WZ():S4(zZ,VZ),i}var _8e=()=>UZ().map(e=>({...e}));function v8e(e){if(!Array.isArray(e))return 0;let t=0;for(let n of e){let e=HZ(n);if(!e)continue;let r=UZ().findIndex(t=>t.id===e.id);r>=0?UZ()[r]=e:UZ().push(e),t++}return WZ(),t}var YZ=e=>e===`pinets-js`?`.js`:`.pine`,XZ=e=>e.normalize(`NFKD`).replace(/[^\w\- .()]+/g,``).trim().replace(/\s+/g,`_`).slice(0,80)||`script`;function ZZ(e,t){return/\.(js|ts|mjs)$/i.test(e)?`pinets-js`:/\.pine$/i.test(e)?`pine`:xZ(t).version===null?`pinets-js`:`pine`}var y8e=null;function b8e(){return y8e??=gZ(()=>import(`./monaco-setup-CW-2AzFp.js`).then(e=>e.setupMonaco()),__vite__mapDeps([0,1]))}var QZ=160,x8e=class{ctx;root;undock=null;monaco=null;editor=null;doc;savedSource;lastError=null;maximized=!1;hiddenByFullscreen=!1;nameEl;dirtyEl;modeSel;codeEl;consoleEl;linkEl;fallback;errorSub=null;saveTimer=0;constructor(e){this.ctx=e;let t=x4(`editorDoc`,null);this.doc=t&&typeof t.source==`string`?t:{name:`Mi indicador`,language:`pine`,source:dZ},this.savedSource=this.doc.libId?GZ(this.doc.libId)?.source??``:``,this.nameEl=F(`span.oc-ed-name`,{title:`Nombre del script`}),this.dirtyEl=F(`span.oc-ed-dirty`,{title:`Cambios sin guardar en la biblioteca`,text:`●`}),this.linkEl=F(`span.oc-ed-link`),this.modeSel=F(`select.oc-select`,{"aria-label":`Modo de ejecución`,"data-testid":`editor-mode`});for(let e of[`pine`,`pinets-js`])this.modeSel.append(F(`option`,{value:e,text:bZ[e]}));this.modeSel.addEventListener(`change`,()=>this.setLanguage(this.modeSel.value)),this.codeEl=F(`div.oc-ed-code`,{"data-testid":`editor-code`}),this.fallback=F(`textarea.oc-ed-fallback`,{spellcheck:`false`,"aria-label":`Código`}),this.consoleEl=F(`div.oc-ed-console`,{role:`log`,"aria-live":`polite`,"data-testid":`editor-console`});let n=F(`div.oc-ed-resize`,{title:`Arrastra para cambiar la altura`});this.wireResize(n);let r=F(`div.oc-ed-bar`,{},F(`div.oc-ed-group`,{},A4(`oc-code`),this.nameEl,this.dirtyEl,this.modeSel,this.linkEl),F(`div.oc-ed-group`,{},j4(`Nuevo script`,{text:`Nuevo`,onClick:()=>void this.newDoc(),testid:`ed-new`}),j4(`Abrir de «Mis indicadores»`,{text:`Abrir`,onClick:()=>void this.openFromLibrary(),testid:`ed-open`}),j4(`Guardar en «Mis indicadores» (Ctrl+S)`,{text:`Guardar`,onClick:()=>void this.saveToLibrary(),testid:`ed-save`}),j4(`Duplicar como un script nuevo`,{text:`Duplicar`,onClick:()=>void this.duplicate()}),j4(`Renombrar`,{text:`Renombrar`,onClick:()=>void this.rename()}),j4(`Importar archivo .pine / .js`,{text:`Importar`,onClick:()=>void this.importFiles()}),j4(`Exportar a archivo`,{text:`Exportar`,onClick:()=>this.exportFile()})),F(`div.oc-ed-group`,{},j4(`Ejecutar: agrega o actualiza el indicador vinculado (Ctrl+Enter)`,{icon:`oc-play`,text:`Ejecutar`,cls:`oc-btn-primary`,onClick:()=>void this.run(),testid:`ed-run`}),j4(`Agregar una instancia nueva al gráfico`,{icon:`oc-plus`,text:`Agregar al gráfico`,onClick:()=>void this.addNew(),testid:`ed-add`}),j4(`Actualizar el indicador vinculado con este código`,{text:`Actualizar indicador`,onClick:()=>void this.updateLinked(),testid:`ed-update`}),j4(`Eliminar del gráfico el indicador vinculado`,{icon:`oc-trash`,text:`Eliminar del gráfico`,onClick:()=>this.removeLinked(),testid:`ed-remove`}),j4(`Detener la ejecución de scripts de este modo`,{icon:`oc-stop`,text:`Detener`,onClick:()=>this.stop(),testid:`ed-stop`})),F(`div.oc-ed-group`,{},j4(`Copia un prompt para convertir este código a PineTS con una IA`,{icon:`oc-ai`,text:`Adaptar con IA`,cls:`oc-btn-ai`,onClick:()=>void this.adaptWithAi(),testid:`ed-ai`}),j4(`Abrir ChatGPT en una pestaña nueva`,{text:`ChatGPT`,onClick:()=>window.open(lZ.chatgpt,`_blank`,`noopener,noreferrer`)}),j4(`Abrir Claude en una pestaña nueva`,{text:`Claude`,onClick:()=>window.open(lZ.claude,`_blank`,`noopener,noreferrer`)})),F(`div.oc-ed-group.oc-ed-right`,{},j4(`Maximizar / restaurar`,{text:`⤢`,onClick:()=>this.toggleMaximize()}),j4(`Ocultar editor`,{text:`✕`,onClick:()=>this.close(),testid:`ed-close`}))),i=F(`div.oc-ed-main`,{},this.codeEl,this.consoleEl);this.root=F(`div.oc-editor`,{"data-testid":`pine-editor`},n,r,i),this.root.style.height=`${Math.max(QZ,x4(`editorHeight`,300))}px`,this.root.addEventListener(`keydown`,e=>{(e.ctrlKey||e.metaKey)&&e.key===`Enter`?(e.preventDefault(),this.run()):(e.ctrlKey||e.metaKey)&&(e.key===`s`||e.key===`S`)&&(e.preventDefault(),this.saveToLibrary())}),this.paintHeader(),this.log(`info`,`Editor listo · PineTS ${v4.pinets}. Modo «Pine Script»: v5/v6 nativo. Modo «PineTS (JavaScript)»: requiere tu permiso y corre aislado.`),e.fullscreen.onDidChange(e=>{e&&this.isOpen?(this.hiddenByFullscreen=!0,this.detach()):!e&&this.hiddenByFullscreen&&(this.hiddenByFullscreen=!1,this.attach())})}get isOpen(){return this.undock!==null}attach(){this.undock||(this.undock=this.ctx.dockStrip(this.root,{position:`above-bottombar`}),this.maximized&&this.undock.cover(!0),this.ensureEditor(),requestAnimationFrame(()=>this.editor?.layout()))}detach(){this.undock?.(),this.undock=null}open(){this.attach(),S4(`editorOpen`,!0),setTimeout(()=>this.editor?.focus(),50)}close(){this.persistDoc(),this.detach(),S4(`editorOpen`,!1)}toggle(){this.isOpen?this.close():this.open()}toggleMaximize(){this.maximized=!this.maximized,this.undock?.cover(this.maximized),requestAnimationFrame(()=>this.editor?.layout())}wireResize(e){e.addEventListener(`pointerdown`,e=>{e.preventDefault();let t=e.clientY,n=this.root.getBoundingClientRect().height,r=e=>{let r=Math.min(window.innerHeight-160,Math.max(QZ,n+(t-e.clientY)));this.root.style.height=`${r}px`,this.editor?.layout()},i=()=>{window.removeEventListener(`pointermove`,r),window.removeEventListener(`pointerup`,i),S4(`editorHeight`,Math.round(this.root.getBoundingClientRect().height))};window.addEventListener(`pointermove`,r),window.addEventListener(`pointerup`,i)})}async ensureEditor(){if(!(this.editor||this.monaco)){this.codeEl.append(F(`div.oc-ed-loading`,{text:`Cargando editor…`}));try{let e=await b8e();this.monaco=e,this.codeEl.replaceChildren(),this.editor=e.editor.create(this.codeEl,{value:this.doc.source,language:this.monacoLanguage(),theme:document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`,automaticLayout:!0,minimap:{enabled:!1},fontSize:13,fontFamily:`'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace`,tabSize:4,insertSpaces:!0,scrollBeyondLastLine:!1,renderWhitespace:`selection`,lineNumbers:`on`,wordWrap:`off`,fixedOverflowWidgets:!0}),this.editor.onDidChangeModelContent(()=>{this.doc.source=this.editor.getValue(),this.paintHeader(),window.clearTimeout(this.saveTimer),this.saveTimer=window.setTimeout(()=>this.persistDoc(),600)}),new MutationObserver(()=>{e.editor.setTheme(document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`)}).observe(document.documentElement,{attributes:!0,attributeFilter:[`data-oc-theme`]})}catch(e){console.error(`[editor] Monaco no cargó`,e),this.codeEl.replaceChildren(this.fallback),this.fallback.value=this.doc.source,this.fallback.addEventListener(`input`,()=>{this.doc.source=this.fallback.value,this.paintHeader(),this.persistDoc()}),this.log(`warn`,`No se pudo cargar Monaco; se usa un editor de texto simple.`)}}}monacoLanguage(){return this.doc.language===`pinets-js`?`javascript`:`pine`}source(){return this.editor?this.editor.getValue():this.fallback.isConnected?this.fallback.value:this.doc.source}setSource(e){if(this.doc.source=e,this.editor){let t=this.editor.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.editor.setValue(e)}else this.fallback.value=e;this.clearMarkers()}setLanguage(e){this.doc.language=e;let t=this.editor?.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.paintHeader(),this.persistDoc();let n=SZ(this.source(),e);n&&this.log(`warn`,n)}persistDoc(){this.doc.source=this.source(),S4(`editorDoc`,this.doc)}loadDoc(e){this.doc={...e},this.savedSource=e.libId?GZ(e.libId)?.source??``:``,this.modeSel.value=e.language,this.setSource(e.source),this.lastError=null,this.paintHeader(),this.persistDoc(),this.isOpen||this.open()}linked(){return this.doc.linkedId?this.ctx.chart.indicators().find(e=>e.id===this.doc.linkedId)??null:null}paintHeader(){this.nameEl.textContent=this.doc.name,this.modeSel.value=this.doc.language;let e=!this.doc.libId||this.source()!==this.savedSource;this.dirtyEl.style.visibility=e?`visible`:`hidden`;let t=this.linked();this.linkEl.textContent=t?`vinculado: ${xZ(t.source??``).title}`:`sin vincular al gráfico`,this.linkEl.classList.toggle(`on`,!!t)}async confirmDiscard(){return!(this.doc.libId?this.source()!==this.savedSource:this.source().trim()!==``&&this.source()!==`//@version=6
 indicator("Mi indicador", overlay=true)
 len = input.int(20, "Longitud", minval=1)
 plot(ta.sma(close, len), "SMA", color=#7b61ff, linewidth=2)
