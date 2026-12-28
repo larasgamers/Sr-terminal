@@ -7,6 +7,41 @@
         <meta name="theme-color" content="#041111" />
         <title>SR Terminal Pro</title>
         <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+      <script>
+        // Arranque seguro: si la página se cerró sola dos veces seguidas al cargar, abre sin indicadores (deja copia).
+        (function () {
+          try {
+            var L = localStorage, K = 'sr.arranque', n = +(L.getItem(K) || 0);
+            if (n >= 2) {
+              L.setItem('oc.chart.defaultIndicatorsV4', 'true');
+              var w = JSON.parse(L.getItem('outliners-charts') || 'null'), q = 0;
+              ((w && w.charts) || []).forEach(function (c) {
+                var x = c.ext && c.ext['oc.scripts'];
+                if (Array.isArray(x) && x.length) { q += x.length; c.ext['oc.scripts'] = []; }
+              });
+              if (q) {
+                L.setItem('sr.arranque.copia', L.getItem('outliners-charts'));
+                L.setItem('outliners-charts', JSON.stringify(w));
+                addEventListener('load', function () {
+                  setTimeout(function () {
+                    var d = document.createElement('div');
+                    d.id = 'sr-aviso';
+                    d.textContent = 'La página se cerró sola varias veces, así que la abrí sin indicadores. Añádelos de uno en uno desde Indicadores. Toca para cerrar.';
+                    d.style.cssText = 'position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));z-index:99999;padding:12px 14px;border-radius:10px;background:#ffb300;color:#111;font:15px/1.35 sans-serif';
+                    d.onclick = function () { d.remove(); };
+                    document.body.appendChild(d);
+                  }, 1500);
+                });
+              }
+              n = 0;
+            }
+            L.setItem(K, n + 1);
+            var ok = function () { try { L.setItem(K, 0); } catch (e) {} };
+            setTimeout(ok, 40000);
+            addEventListener('pagehide', ok);
+          } catch (e) {}
+        })();
+      </script>
       <script type="module" crossorigin src="./assets/index-gBKXBFCM.js"></script>
       <link rel="stylesheet" crossorigin href="./assets/index-BgEV_EiH.css">
     </head>
