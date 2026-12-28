@@ -7,6 +7,11 @@
         <meta name="theme-color" content="#041111" />
         <title>SR Terminal Pro</title>
         <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+        <link rel="manifest" href="./manifest.webmanifest" />
+        <link rel="apple-touch-icon" href="./brand/icono-180.png" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-title" content="SR Terminal" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black" />
       <script>
         // Arranque seguro: si la página se cerró sola dos veces seguidas al cargar, abre sin indicadores (deja copia).
         (function () {
@@ -40,6 +45,32 @@
             setTimeout(ok, 40000);
             addEventListener('pagehide', ok);
           } catch (e) {}
+        })();
+      </script>
+      <script>
+        // ?abrir=liquidez o ?abrir=diario entra directo. En PC, Liquidez se prepara sola y va grabando el libro.
+        (function () {
+          var v = { liquidez: 1, diario: 2 }[new URLSearchParams(location.search).get('abrir')], n = 0;
+          var t = setInterval(function () {
+            if (++n > 120) return clearInterval(t);
+            if (!window.srAbrir || document.getElementById('oc-splash')) return;
+            clearInterval(t);
+            if (v) window.srAbrir(v);
+            if (v !== 1 && innerWidth >= 900) setTimeout(function () { window.srAbrir(1, true); }, 6000);
+          }, 250);
+          // copia cada cierre al diario, aunque no esté abierto
+          var visto = '';
+          setInterval(function () {
+            try {
+              var h = (JSON.parse(localStorage.getItem('oc.trade.account')) || {}).history || [], k = h.map(function (o) { return o.id; }).join();
+              if (k === visto) return;
+              var g = JSON.parse(localStorage.getItem('sr.diario.ops')) || [], ya = {};
+              g.forEach(function (o) { ya[o.id] = 1; });
+              var nv = h.filter(function (o) { return !ya[o.id]; });
+              if (nv.length) localStorage.setItem('sr.diario.ops', JSON.stringify(g.concat(nv).sort(function (x, y) { return x.closed - y.closed; }).slice(-5000)));
+              visto = k;
+            } catch (e) {}
+          }, 3000);
         })();
       </script>
       <script type="module" crossorigin src="./assets/index-gBKXBFCM.js"></script>
