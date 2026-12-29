@@ -4689,6 +4689,266 @@ if barstate.islast and showP and fullP
         cell(0, 12, "Riesgo x" + str.tostring(lev), color.gray)
         cell(1, 12, "-" + str.tostring(roe, "0") + "% si falla", DN)
         cell(2, 12, "cuenta -" + str.tostring(roe * capP / 100, "0.0") + "%", color.white)
+`},{key:`sr-zonas`,name:`SR Soportes y Resistencias · zonas grandes`,description:`Zonas de temporalidades mayores (4h, diario y semanal) que se mantienen al bajar a 1m, 5m o 15m. Une los giros que caen en el mismo precio y muestra las más cercanas, con panel y avisos de entrada, rotura y rechazo. Para combinar con SR Triple variable, que marca lo reciente. Es un mapa, no una señal: medido con BTC de 2018 a 2026, tocar una zona no adelanta por sí solo la dirección.`,category:`Multi-timeframe`,language:`pine`,source:`//@version=6
+// SR Soportes y Resistencias v1.0
+// Zonas grandes: junta los giros de temporalidades mayores que caen en el mismo precio. Solo usa velas ya cerradas.
+// Pensado para usarlo con SR Triple variable, que marca lo reciente.
+// Medido con BTC minuto a minuto (2018-2026): tocar, rechazar o romper una zona no adelanta por sí solo hacia dónde irá el precio.
+// Lo que sí se vio: las zonas con giros de hace menos de 2,5 días se rompen algo más que las asentadas. Por eso salen marcadas.
+indicator("SR Soportes y Resistencias", "SR Zonas", overlay = true, max_labels_count = 100, max_lines_count = 20, max_boxes_count = 30, max_bars_back = 500)
+
+g1 = "1 · Zonas"
+modo = input.string("4h + 1D + 1S", "Zonas de", options = ["1h + 4h + 1D", "4h + 1D + 1S", "1D + 1S"], group = g1, tooltip = "Son las mismas zonas aunque cambies el gráfico de 1m a 4h.")
+nLad = input.int(3, "Zonas por lado", minval = 1, maxval = 6, group = g1)
+minF = input.int(4, "Fuerza mínima", minval = 1, maxval = 20, group = g1, tooltip = "Cada giro suma: 1 punto en 1h, 2 en 4h, 3 en diario y 4 en semanal. Súbela para ver menos zonas.")
+anc  = input.float(0.3, "Ancho de la zona (x ATR de 4h)", minval = 0.1, maxval = 2, step = 0.1, group = g1)
+lejo = input.bool(false, "Dibujar también las lejanas", group = g1, tooltip = "Apagado, las zonas muy alejadas de lo que se ve no se dibujan para no aplastar las velas. La más cercana de cada lado sale siempre en el panel.")
+verR = input.bool(false, "Mostrar zonas recién creadas", group = g1, tooltip = "Zonas cuyos giros son todos de hace menos de 2,5 días. Para esas ya tienes SR Triple variable.")
+bool use1 = str.startswith(modo, "1h")
+bool use4 = str.contains(modo, "4h")
+bool useS = str.contains(modo, "1S")
+g2 = "2 · Visual"
+showT = input.bool(true, "Mostrar textos de las zonas", group = g2)
+showS = input.bool(false, "Marcar roturas y rechazos", group = g2, tooltip = "Solo con vela cerrada, en las últimas 300 velas y como mucho una cada 4 horas por zona. No son señales de entrada.")
+showP = input.bool(true, "Mostrar panel", group = g2)
+posP  = input.string("Abajo izquierda", "Posición del panel", options = ["Arriba derecha", "Abajo derecha", "Arriba izquierda", "Abajo izquierda"], group = g2)
+g3 = "3 · Avisos"
+avT = input.bool(true, "Avisar al entrar en una zona", group = g3)
+avR = input.bool(true, "Avisar de roturas y rechazos", group = g3)
+
+UP = #26a69a
+DN = #ef5350
+AM = #ffb300
+int secs = timeframe.in_seconds()
+bool conf = barstate.isconfirmed
+float at = nz(ta.atr(14), high - low)
+
+// ───── Giros de cada temporalidad: "precio|hora;precio|hora" ─────
+giros(int n) =>
+    var array<string> g = array.new<string>()
+    var string s = ""
+    float a = ta.pivothigh(high, n, n)
+    float b = ta.pivotlow(low, n, n)
+    if not na(a) or not na(b)
+        if not na(a)
+            g.push(str.tostring(a) + "|" + str.tostring(time[n]))
+        if not na(b)
+            g.push(str.tostring(b) + "|" + str.tostring(time[n]))
+        while g.size() > 120
+            g.shift()
+        s := array.join(g, ";")
+    s
+tfOk(string t) => timeframe.in_seconds(t) > secs ? t : timeframe.period
+t1 = request.security(syminfo.tickerid, tfOk("60"), giros(5)[1], calc_bars_count = 900)
+t4 = request.security(syminfo.tickerid, tfOk("240"), giros(5)[1], calc_bars_count = 500)
+tD = request.security(syminfo.tickerid, tfOk("D"), giros(3)[1], calc_bars_count = 400)
+tS = request.security(syminfo.tickerid, tfOk("W"), giros(2)[1], calc_bars_count = 150)
+aB = request.security(syminfo.tickerid, tfOk("240"), ta.atr(14)[1], calc_bars_count = 300)
+
+// ───── Agrupar los giros en zonas ─────
+type Zona
+    float top
+    float bot
+    float mid
+    int   f
+    int   n
+    int   tf
+    int   ult
+    int   pri
+var array<Zona> zs = array.new<Zona>()
+var array<float> pr = array.new<float>()
+var array<int> pw = array.new<int>()
+var array<int> pt = array.new<int>()
+var string prev = ""
+carga(string s, int w) =>
+    if not na(s) and s != ""
+        for x in str.split(s, ";")
+            array<string> q = str.split(x, "|")
+            float p = str.tonumber(q.get(0))
+            if not na(p) and math.abs(p / close - 1) < 0.35
+                pr.push(p)
+                pw.push(w)
+                pt.push(int(str.tonumber(q.get(1))))
+    0
+string todo = (use1 and secs <= 3600 ? nz(t1, "") : "") + "#" + (use4 and secs <= 14400 ? nz(t4, "") : "") + "#" + (secs <= 86400 ? nz(tD, "") : "") + "#" + (useS or secs > 86400 ? nz(tS, "") : "")
+if bar_index > last_bar_index - 300 and todo != prev and not na(aB)
+    prev := todo
+    pr.clear()
+    pw.clear()
+    pt.clear()
+    zs.clear()
+    if use1 and secs <= 3600
+        carga(t1, 1)
+    if use4 and secs <= 14400
+        carga(t4, 2)
+    if secs <= 86400
+        carga(tD, 3)
+    if useS or secs > 86400
+        carga(tS, 4)
+    int m = pr.size()
+    if m > 0
+        array<int> ix = pr.sort_indices()
+        float r = anc * aB
+        array<int> i0 = array.new<int>()
+        array<int> i1 = array.new<int>()
+        array<int> fu = array.new<int>()
+        int a = 0
+        int b = 0
+        int su = 0
+        for i = 0 to m - 1
+            float p = pr.get(ix.get(i))
+            while b < m
+                if pr.get(ix.get(b)) > p + r
+                    break
+                su += pw.get(ix.get(b))
+                b += 1
+            while pr.get(ix.get(a)) < p - r
+                su -= pw.get(ix.get(a))
+                a += 1
+            i0.push(a)
+            i1.push(b - 1)
+            fu.push(su)
+        // Primero la zona con más fuerza; las que quedan demasiado cerca se descartan
+        for k = 1 to 60
+            int mx = fu.max()
+            if mx < minF
+                break
+            int i = fu.indexof(mx)
+            float s = 0.0
+            int w = 0
+            int tf = 0
+            int ul = 0
+            int pi = time
+            for j = i0.get(i) to i1.get(i)
+                int q = ix.get(j)
+                s += pr.get(q) * pw.get(q)
+                w += pw.get(q)
+                tf := math.max(tf, pw.get(q))
+                ul := math.max(ul, pt.get(q))
+                pi := math.min(pi, pt.get(q))
+            float md = s / w
+            float hi = math.max(pr.get(ix.get(i1.get(i))), md + 0.15 * aB)
+            float lo = math.min(pr.get(ix.get(i0.get(i))), md - 0.15 * aB)
+            zs.push(Zona.new(hi, lo, md, mx, i1.get(i) - i0.get(i) + 1, tf, ul, pi))
+            for j = 0 to m - 1
+                if math.abs(pr.get(ix.get(j)) - md) < 3 * r
+                    fu.set(j, 0)
+
+// ───── Qué está pasando en las zonas (vela cerrada) ─────
+nTf(int w) => w == 1 ? "1h" : w == 2 ? "4h" : w == 3 ? "1D" : "1S"
+fmt(float v) => close >= 1000 ? str.tostring(math.round(v)) : str.tostring(v, format.mintick)
+rec(Zona z) => time - z.ult < 216000000
+nueva(Zona z) => time - z.pri < 216000000
+var string est = ""
+var int estX = -1000
+var int estD = 0
+var float ulM = na
+var int ulT = 0
+// Como mucho un aviso cada 4 horas (o 5 velas) por zona
+libre(float v) => na(ulM) or math.abs(v - ulM) > aB * 0.5 or time - ulT >= math.max(14400000, 5 * secs * 1000)
+marca(string t, int d, float v) =>
+    if showS
+        label.new(bar_index, d > 0 ? low : high, t + " " + fmt(v), style = d > 0 ? label.style_label_up : label.style_label_down, color = color.new(d > 0 ? UP : DN, 35), textcolor = color.white, size = size.tiny)
+    if avR
+        alert(t + " en " + fmt(v) + " · " + syminfo.ticker + " a " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+    0
+if conf and zs.size() > 0
+    float mg = 0.2 * at
+    float pc = close[1]
+    for z in zs
+        if verR or not nueva(z)
+            string t = ""
+            int d = 0
+            if pc <= z.top + mg and close > z.top + mg
+                d := 1
+                t := pc < z.bot or low < z.bot ? "Rompe arriba" : "Sale arriba"
+            else if pc >= z.bot - mg and close < z.bot - mg
+                d := -1
+                t := pc > z.top or high > z.top ? "Rompe abajo" : "Sale abajo"
+            else if pc > z.top + mg and low <= z.top and close > z.top + mg
+                d := 1
+                t := "Rechazo"
+            else if pc < z.bot - mg and high >= z.bot and close < z.bot - mg
+                d := -1
+                t := "Rechazo"
+            else if avT and close <= z.top and close >= z.bot and (pc > z.top or pc < z.bot) and libre(z.mid)
+                ulM := z.mid
+                ulT := time
+                alert("Entra en zona " + fmt(z.bot) + " - " + fmt(z.top) + " · " + syminfo.ticker, alert.freq_once_per_bar_close)
+            if d != 0
+                est := t + " " + fmt(z.mid)
+                estX := bar_index
+                estD := d
+                if libre(z.mid)
+                    ulM := z.mid
+                    ulT := time
+                    marca(t, d, z.mid)
+                break
+
+// ───── Dibujo ─────
+float hR = ta.highest(high, 120)
+float lR = ta.lowest(low, 120)
+float ex = math.max(nz(hR - lR), 10 * at) * 0.6
+cerca(Zona z) => lejo or (z.bot < nz(hR, high) + ex and z.top > nz(lR, low) - ex)
+var array<box> bx = array.new<box>()
+var array<label> tx = array.new<label>()
+var float rN = na
+var float sN = na
+var string den = ""
+pinta(Zona z, color c) =>
+    bool r = rec(z)
+    bx.push(box.new(math.max(0, bar_index - 200), z.top, bar_index + 12, z.bot, border_color = color.new(c, r ? 45 : 20), border_style = r ? line.style_dashed : line.style_solid, bgcolor = color.new(c, r ? 92 : z.f >= 12 ? 74 : z.f >= 7 ? 80 : 86)))
+    if showT
+        tx.push(label.new(bar_index + 1, z.mid, fmt(z.mid) + " · " + nTf(z.tf) + " · " + str.tostring(z.n) + (z.n == 1 ? " giro" : " giros"), style = label.style_label_lower_right, color = color.new(#000000, 100), textcolor = color.new(c, r ? 25 : 0), size = size.small, tooltip = "Zona " + fmt(z.bot) + " - " + fmt(z.top) + ". Fuerza " + str.tostring(z.f) + (r ? ". Tocada hace poco: tiene un giro de hace menos de 2,5 días, y esas se rompen algo más." : ". Asentada: sin giros nuevos en los últimos 2,5 días.")))
+    0
+if barstate.islast
+    while bx.size() > 0
+        box.delete(bx.pop())
+    while tx.size() > 0
+        label.delete(tx.pop())
+    rN := na
+    sN := na
+    den := ""
+    if zs.size() > 0
+        for z in zs
+            if (verR or not nueva(z)) and close <= z.top and close >= z.bot
+                pinta(z, AM)
+                den := fmt(z.bot) + " - " + fmt(z.top)
+        for d in array.from(1, -1)
+            float lim = close
+            for k = 1 to nLad
+                Zona e = na
+                for z in zs
+                    float bo = d > 0 ? z.bot : z.top
+                    if (bo - close) * d > 0 and (z.mid - lim) * d > 0 and (verR or not nueva(z))
+                        if na(e)
+                            e := z
+                        else if (z.mid - e.mid) * d < 0
+                            e := z
+                if na(e)
+                    break
+                if cerca(e)
+                    pinta(e, d > 0 ? DN : UP)
+                lim := e.mid
+                if k == 1
+                    if d > 0
+                        rN := e.bot
+                    else
+                        sN := e.top
+
+var table tb = table.new(posP == "Arriba derecha" ? position.top_right : posP == "Abajo derecha" ? position.bottom_right : posP == "Arriba izquierda" ? position.top_left : position.bottom_left, 2, 4, bgcolor = color.new(#10141c, 10), border_color = color.new(color.gray, 70), border_width = 1)
+fila(int r, string a, string b, color c) =>
+    table.cell(tb, 0, r, a, text_color = color.gray, text_size = size.small, text_halign = text.align_left)
+    table.cell(tb, 1, r, b, text_color = c, text_size = size.small, text_halign = text.align_left)
+    0
+if barstate.islast and showP
+    float ar = na(rN) ? na : (rN / close - 1) * 100
+    float ab = na(sN) ? na : (1 - sN / close) * 100
+    bool hoy = bar_index - estX <= 10
+    fila(0, "Resistencia", na(rN) ? "—" : fmt(rN) + " · +" + str.tostring(ar, "0.00") + "%", DN)
+    fila(1, "Soporte", na(sN) ? "—" : fmt(sN) + " · -" + str.tostring(ab, "0.00") + "%", UP)
+    fila(2, "Ahora", den != "" ? "Dentro de zona" : hoy ? est : "Entre zonas", den != "" ? AM : hoy ? (estD > 0 ? UP : DN) : color.white)
+    fila(3, "Más hueco", na(ar) and na(ab) ? "—" : na(ar) ? "Arriba" : na(ab) ? "Abajo" : ar > ab * 1.2 ? "Arriba x" + str.tostring(ar / math.max(ab, 0.01), "0.0") : ab > ar * 1.2 ? "Abajo x" + str.tostring(ab / math.max(ar, 0.01), "0.0") : "Parecido", color.white)
 `},{key:`sr-niveles`,name:`SR Niveles · Rotura y retesteo`,description:`Ayuda para leer el mercado con el método de los directos: niveles macro de 4 horas con toques, rotura con cierre de vela, retesteo, fuera si vuelve y siguiente nivel. Avisa de qué vigilar, con horario de Nueva York, liquidez estimada y corte por ROE. Para 1m o 3m. No es una señal automática: probado en 6 meses, entrar siempre pierde las comisiones.`,category:`Señales`,language:`pine`,source:`//@version=6
 // SR Niveles · Rotura y retesteo v2.0 · niveles macro
 // Método por pasos: nivel con toques -> rotura con cierre -> retesteo -> fuera si vuelve -> siguiente nivel.
@@ -10334,7 +10594,7 @@ toParent({ __oc: 'ready' });
             <li>Solo recibe las velas del gráfico y devuelve gráficos.</li>
             <li>Puedes detenerlo en cualquier momento con «Detener»; si queda bloqueado más de ${_Z/1e3} s se detiene solo.</li>
           </ul>
-          <p class="oc-muted">Ejecuta solo código que entiendas o de fuentes en las que confíes. El permiso vale para este código exacto: si lo modificas, se volverá a pedir.</p>`;let o=document.createElement(`div`);o.className=`oc-dialog-actions`;let s=document.createElement(`button`);s.className=`oc-btn`,s.textContent=`Cancelar`;let c=document.createElement(`button`);c.className=`oc-btn oc-btn-danger`,c.textContent=`Entiendo el riesgo, ejecutar`,o.append(s,c);let l=e=>{i||(i=!0,u.hide(),setTimeout(()=>u.destroy(),300),e?d8e(t).then(()=>r(!0)):r(!1))},u=new r0({title:`Permiso para ejecutar JavaScript`,content:a,footer:o,host:e,onOpenChange:e=>{e||l(!1)}});s.onclick=()=>l(!1),c.onclick=()=>l(!0),u.show()})}var MZ=new Map,f8e=e=>MZ.get(e);async function NZ(e,t,n){let r=SZ(t,n.language);if(r)return{ok:!1,handle:null,error:r};let i=xZ(t),a=n.id??`oc-`+w4(),o=await e.runIndicator(t,{id:a,language:n.language,inputs:n.inputs,props:n.props,...n.language===`pinets-js`?{overlay:i.overlay,title:i.title}:{}});return o.ok&&o.handle?(n.libId&&MZ.set(o.handle.id,n.libId),{ok:!0,handle:o.handle,error:null}):{ok:!1,handle:null,error:o.error?.message??`Error desconocido al ejecutar el script.`}}async function PZ(e,t){let n=SZ(t,e.language??`pine`);if(n)return{ok:!1,handle:e,error:n};let r=await e.updateCode(t);return r.ok?{ok:!0,handle:e,error:null}:{ok:!1,handle:e,error:r.error?.message??`No se pudo actualizar el indicador.`}}var FZ=e=>e.indicators().filter(e=>e.id.startsWith(`oc-`)&&typeof e.source==`string`),IZ=e=>e.source?xZ(e.source).title:e.title,LZ=null,RZ=[`Tendencia`,`Momentum`,`Volatilidad`,`Volumen`,`Señales`,`Estrategias`,`Multi-timeframe`,`Otros`],zZ=`library`,BZ=new T4,VZ=null;function HZ(e){let t=e;if(!t||typeof t.source!=`string`||typeof t.name!=`string`)return null;let n=Date.now();return{id:typeof t.id==`string`&&t.id?t.id:w4(`s`),name:t.name.slice(0,120)||`Sin título`,description:typeof t.description==`string`?t.description.slice(0,500):``,source:t.source,language:t.language===`pinets-js`?`pinets-js`:`pine`,category:typeof t.category==`string`&&t.category?t.category:`Otros`,favorite:t.favorite===!0,createdAt:typeof t.createdAt==`number`?t.createdAt:n,updatedAt:typeof t.updatedAt==`number`?t.updatedAt:n,...typeof t.exampleKey==`string`?{exampleKey:t.exampleKey}:{}}}function UZ(){if(!VZ){let e=x4(zZ,null);e===null?(VZ=[],JZ(!1)):(VZ=(Array.isArray(e)?e:[]).map(HZ).filter(e=>e!==null),g8e(VZ))}return VZ}function WZ(){S4(zZ,VZ),BZ.emit()}var GZ=e=>UZ().find(t=>t.id===e);function KZ(e){let t=Date.now(),n=xZ(e.source),r={id:w4(`s`),name:e.name?.trim()||n.title,description:e.description??``,source:e.source,language:e.language,category:e.category??(n.kind===`strategy`?`Estrategias`:`Otros`),favorite:e.favorite??!1,createdAt:t,updatedAt:t,...e.exampleKey?{exampleKey:e.exampleKey}:{}};return UZ().unshift(r),WZ(),r}function qZ(e,t){let n=GZ(e);if(n)return Object.assign(n,t,{updatedAt:Date.now()}),WZ(),n}function p8e(e){VZ=UZ().filter(t=>t.id!==e),WZ()}function m8e(e){let t=GZ(e);if(t)return KZ({...t,name:`${t.name} (copia)`,favorite:!1,exampleKey:void 0})}var h8e={"sr-breakout-pro":6,"sr-breakout-pro-v2":6,"sr-breakout-pro-v3":5,"sr-osc-pro":1,"sr-indices-pro":1,"sr-smart-money-v6":1,"sr-liquidez-pro":1,"sr-triple-confirmacion":2,"sr-ondas":1,"sr-tendencia-4-24":2,"sr-triple-rango-variable":6,"sr-long-short-135":1,"sr-niveles":2};function g8e(e){let t=!1;for(let[n,r]of Object.entries(h8e)){let i=x4(`lib.seeded.${n}`,0);if((i===!0?1:typeof i==`number`?i:0)>=r)continue;S4(`lib.seeded.${n}`,r);let a=uZ.find(e=>e.key===n);if(!a)continue;let o=Date.now(),s=e.find(e=>e.exampleKey===n);s?s.updatedAt===s.createdAt&&(Object.assign(s,{name:a.name,description:a.description,source:a.source,updatedAt:o,createdAt:o}),t=!0):(e.unshift({id:w4(`s`),name:a.name,description:a.description,source:a.source,language:a.language,category:a.category,favorite:!0,createdAt:o,updatedAt:o,exampleKey:a.key}),t=!0)}t&&S4(zZ,e)}function JZ(e=!0){let t=VZ??UZ(),n=new Set(t.map(e=>e.exampleKey).filter(Boolean)),r=Date.now(),i=0;for(let e of[...uZ].reverse())n.has(e.key)||(t.unshift({id:w4(`s`),name:e.name,description:e.description,source:e.source,language:e.language,category:e.category,favorite:e.key===`demo`,createdAt:r,updatedAt:r,exampleKey:e.key}),i++);return VZ=t,e?WZ():S4(zZ,VZ),i}var _8e=()=>UZ().map(e=>({...e}));function v8e(e){if(!Array.isArray(e))return 0;let t=0;for(let n of e){let e=HZ(n);if(!e)continue;let r=UZ().findIndex(t=>t.id===e.id);r>=0?UZ()[r]=e:UZ().push(e),t++}return WZ(),t}var YZ=e=>e===`pinets-js`?`.js`:`.pine`,XZ=e=>e.normalize(`NFKD`).replace(/[^\w\- .()]+/g,``).trim().replace(/\s+/g,`_`).slice(0,80)||`script`;function ZZ(e,t){return/\.(js|ts|mjs)$/i.test(e)?`pinets-js`:/\.pine$/i.test(e)?`pine`:xZ(t).version===null?`pinets-js`:`pine`}var y8e=null;function b8e(){return y8e??=gZ(()=>import(`./monaco-setup-CW-2AzFp.js`).then(e=>e.setupMonaco()),__vite__mapDeps([0,1]))}var QZ=160,x8e=class{ctx;root;undock=null;monaco=null;editor=null;doc;savedSource;lastError=null;maximized=!1;hiddenByFullscreen=!1;nameEl;dirtyEl;modeSel;codeEl;consoleEl;linkEl;fallback;errorSub=null;saveTimer=0;constructor(e){this.ctx=e;let t=x4(`editorDoc`,null);this.doc=t&&typeof t.source==`string`?t:{name:`Mi indicador`,language:`pine`,source:dZ},this.savedSource=this.doc.libId?GZ(this.doc.libId)?.source??``:``,this.nameEl=F(`span.oc-ed-name`,{title:`Nombre del script`}),this.dirtyEl=F(`span.oc-ed-dirty`,{title:`Cambios sin guardar en la biblioteca`,text:`●`}),this.linkEl=F(`span.oc-ed-link`),this.modeSel=F(`select.oc-select`,{"aria-label":`Modo de ejecución`,"data-testid":`editor-mode`});for(let e of[`pine`,`pinets-js`])this.modeSel.append(F(`option`,{value:e,text:bZ[e]}));this.modeSel.addEventListener(`change`,()=>this.setLanguage(this.modeSel.value)),this.codeEl=F(`div.oc-ed-code`,{"data-testid":`editor-code`}),this.fallback=F(`textarea.oc-ed-fallback`,{spellcheck:`false`,"aria-label":`Código`}),this.consoleEl=F(`div.oc-ed-console`,{role:`log`,"aria-live":`polite`,"data-testid":`editor-console`});let n=F(`div.oc-ed-resize`,{title:`Arrastra para cambiar la altura`});this.wireResize(n);let r=F(`div.oc-ed-bar`,{},F(`div.oc-ed-group`,{},A4(`oc-code`),this.nameEl,this.dirtyEl,this.modeSel,this.linkEl),F(`div.oc-ed-group`,{},j4(`Nuevo script`,{text:`Nuevo`,onClick:()=>void this.newDoc(),testid:`ed-new`}),j4(`Abrir de «Mis indicadores»`,{text:`Abrir`,onClick:()=>void this.openFromLibrary(),testid:`ed-open`}),j4(`Guardar en «Mis indicadores» (Ctrl+S)`,{text:`Guardar`,onClick:()=>void this.saveToLibrary(),testid:`ed-save`}),j4(`Duplicar como un script nuevo`,{text:`Duplicar`,onClick:()=>void this.duplicate()}),j4(`Renombrar`,{text:`Renombrar`,onClick:()=>void this.rename()}),j4(`Importar archivo .pine / .js`,{text:`Importar`,onClick:()=>void this.importFiles()}),j4(`Exportar a archivo`,{text:`Exportar`,onClick:()=>this.exportFile()})),F(`div.oc-ed-group`,{},j4(`Ejecutar: agrega o actualiza el indicador vinculado (Ctrl+Enter)`,{icon:`oc-play`,text:`Ejecutar`,cls:`oc-btn-primary`,onClick:()=>void this.run(),testid:`ed-run`}),j4(`Agregar una instancia nueva al gráfico`,{icon:`oc-plus`,text:`Agregar al gráfico`,onClick:()=>void this.addNew(),testid:`ed-add`}),j4(`Actualizar el indicador vinculado con este código`,{text:`Actualizar indicador`,onClick:()=>void this.updateLinked(),testid:`ed-update`}),j4(`Eliminar del gráfico el indicador vinculado`,{icon:`oc-trash`,text:`Eliminar del gráfico`,onClick:()=>this.removeLinked(),testid:`ed-remove`}),j4(`Detener la ejecución de scripts de este modo`,{icon:`oc-stop`,text:`Detener`,onClick:()=>this.stop(),testid:`ed-stop`})),F(`div.oc-ed-group`,{},j4(`Copia un prompt para convertir este código a PineTS con una IA`,{icon:`oc-ai`,text:`Adaptar con IA`,cls:`oc-btn-ai`,onClick:()=>void this.adaptWithAi(),testid:`ed-ai`}),j4(`Abrir ChatGPT en una pestaña nueva`,{text:`ChatGPT`,onClick:()=>window.open(lZ.chatgpt,`_blank`,`noopener,noreferrer`)}),j4(`Abrir Claude en una pestaña nueva`,{text:`Claude`,onClick:()=>window.open(lZ.claude,`_blank`,`noopener,noreferrer`)})),F(`div.oc-ed-group.oc-ed-right`,{},j4(`Maximizar / restaurar`,{text:`⤢`,onClick:()=>this.toggleMaximize()}),j4(`Ocultar editor`,{text:`✕`,onClick:()=>this.close(),testid:`ed-close`}))),i=F(`div.oc-ed-main`,{},this.codeEl,this.consoleEl);this.root=F(`div.oc-editor`,{"data-testid":`pine-editor`},n,r,i),this.root.style.height=`${Math.max(QZ,x4(`editorHeight`,300))}px`,this.root.addEventListener(`keydown`,e=>{(e.ctrlKey||e.metaKey)&&e.key===`Enter`?(e.preventDefault(),this.run()):(e.ctrlKey||e.metaKey)&&(e.key===`s`||e.key===`S`)&&(e.preventDefault(),this.saveToLibrary())}),this.paintHeader(),this.log(`info`,`Editor listo · PineTS ${v4.pinets}. Modo «Pine Script»: v5/v6 nativo. Modo «PineTS (JavaScript)»: requiere tu permiso y corre aislado.`),e.fullscreen.onDidChange(e=>{e&&this.isOpen?(this.hiddenByFullscreen=!0,this.detach()):!e&&this.hiddenByFullscreen&&(this.hiddenByFullscreen=!1,this.attach())})}get isOpen(){return this.undock!==null}attach(){this.undock||(this.undock=this.ctx.dockStrip(this.root,{position:`above-bottombar`}),this.maximized&&this.undock.cover(!0),this.ensureEditor(),requestAnimationFrame(()=>this.editor?.layout()))}detach(){this.undock?.(),this.undock=null}open(){this.attach(),S4(`editorOpen`,!0),setTimeout(()=>this.editor?.focus(),50)}close(){this.persistDoc(),this.detach(),S4(`editorOpen`,!1)}toggle(){this.isOpen?this.close():this.open()}toggleMaximize(){this.maximized=!this.maximized,this.undock?.cover(this.maximized),requestAnimationFrame(()=>this.editor?.layout())}wireResize(e){e.addEventListener(`pointerdown`,e=>{e.preventDefault();let t=e.clientY,n=this.root.getBoundingClientRect().height,r=e=>{let r=Math.min(window.innerHeight-160,Math.max(QZ,n+(t-e.clientY)));this.root.style.height=`${r}px`,this.editor?.layout()},i=()=>{window.removeEventListener(`pointermove`,r),window.removeEventListener(`pointerup`,i),S4(`editorHeight`,Math.round(this.root.getBoundingClientRect().height))};window.addEventListener(`pointermove`,r),window.addEventListener(`pointerup`,i)})}async ensureEditor(){if(!(this.editor||this.monaco)){this.codeEl.append(F(`div.oc-ed-loading`,{text:`Cargando editor…`}));try{let e=await b8e();this.monaco=e,this.codeEl.replaceChildren(),this.editor=e.editor.create(this.codeEl,{value:this.doc.source,language:this.monacoLanguage(),theme:document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`,automaticLayout:!0,minimap:{enabled:!1},fontSize:13,fontFamily:`'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace`,tabSize:4,insertSpaces:!0,scrollBeyondLastLine:!1,renderWhitespace:`selection`,lineNumbers:`on`,wordWrap:`off`,fixedOverflowWidgets:!0}),this.editor.onDidChangeModelContent(()=>{this.doc.source=this.editor.getValue(),this.paintHeader(),window.clearTimeout(this.saveTimer),this.saveTimer=window.setTimeout(()=>this.persistDoc(),600)}),new MutationObserver(()=>{e.editor.setTheme(document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`)}).observe(document.documentElement,{attributes:!0,attributeFilter:[`data-oc-theme`]})}catch(e){console.error(`[editor] Monaco no cargó`,e),this.codeEl.replaceChildren(this.fallback),this.fallback.value=this.doc.source,this.fallback.addEventListener(`input`,()=>{this.doc.source=this.fallback.value,this.paintHeader(),this.persistDoc()}),this.log(`warn`,`No se pudo cargar Monaco; se usa un editor de texto simple.`)}}}monacoLanguage(){return this.doc.language===`pinets-js`?`javascript`:`pine`}source(){return this.editor?this.editor.getValue():this.fallback.isConnected?this.fallback.value:this.doc.source}setSource(e){if(this.doc.source=e,this.editor){let t=this.editor.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.editor.setValue(e)}else this.fallback.value=e;this.clearMarkers()}setLanguage(e){this.doc.language=e;let t=this.editor?.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.paintHeader(),this.persistDoc();let n=SZ(this.source(),e);n&&this.log(`warn`,n)}persistDoc(){this.doc.source=this.source(),S4(`editorDoc`,this.doc)}loadDoc(e){this.doc={...e},this.savedSource=e.libId?GZ(e.libId)?.source??``:``,this.modeSel.value=e.language,this.setSource(e.source),this.lastError=null,this.paintHeader(),this.persistDoc(),this.isOpen||this.open()}linked(){return this.doc.linkedId?this.ctx.chart.indicators().find(e=>e.id===this.doc.linkedId)??null:null}paintHeader(){this.nameEl.textContent=this.doc.name,this.modeSel.value=this.doc.language;let e=!this.doc.libId||this.source()!==this.savedSource;this.dirtyEl.style.visibility=e?`visible`:`hidden`;let t=this.linked();this.linkEl.textContent=t?`vinculado: ${xZ(t.source??``).title}`:`sin vincular al gráfico`,this.linkEl.classList.toggle(`on`,!!t)}async confirmDiscard(){return!(this.doc.libId?this.source()!==this.savedSource:this.source().trim()!==``&&this.source()!==`//@version=6
+          <p class="oc-muted">Ejecuta solo código que entiendas o de fuentes en las que confíes. El permiso vale para este código exacto: si lo modificas, se volverá a pedir.</p>`;let o=document.createElement(`div`);o.className=`oc-dialog-actions`;let s=document.createElement(`button`);s.className=`oc-btn`,s.textContent=`Cancelar`;let c=document.createElement(`button`);c.className=`oc-btn oc-btn-danger`,c.textContent=`Entiendo el riesgo, ejecutar`,o.append(s,c);let l=e=>{i||(i=!0,u.hide(),setTimeout(()=>u.destroy(),300),e?d8e(t).then(()=>r(!0)):r(!1))},u=new r0({title:`Permiso para ejecutar JavaScript`,content:a,footer:o,host:e,onOpenChange:e=>{e||l(!1)}});s.onclick=()=>l(!1),c.onclick=()=>l(!0),u.show()})}var MZ=new Map,f8e=e=>MZ.get(e);async function NZ(e,t,n){let r=SZ(t,n.language);if(r)return{ok:!1,handle:null,error:r};let i=xZ(t),a=n.id??`oc-`+w4(),o=await e.runIndicator(t,{id:a,language:n.language,inputs:n.inputs,props:n.props,...n.language===`pinets-js`?{overlay:i.overlay,title:i.title}:{}});return o.ok&&o.handle?(n.libId&&MZ.set(o.handle.id,n.libId),{ok:!0,handle:o.handle,error:null}):{ok:!1,handle:null,error:o.error?.message??`Error desconocido al ejecutar el script.`}}async function PZ(e,t){let n=SZ(t,e.language??`pine`);if(n)return{ok:!1,handle:e,error:n};let r=await e.updateCode(t);return r.ok?{ok:!0,handle:e,error:null}:{ok:!1,handle:e,error:r.error?.message??`No se pudo actualizar el indicador.`}}var FZ=e=>e.indicators().filter(e=>e.id.startsWith(`oc-`)&&typeof e.source==`string`),IZ=e=>e.source?xZ(e.source).title:e.title,LZ=null,RZ=[`Tendencia`,`Momentum`,`Volatilidad`,`Volumen`,`Señales`,`Estrategias`,`Multi-timeframe`,`Otros`],zZ=`library`,BZ=new T4,VZ=null;function HZ(e){let t=e;if(!t||typeof t.source!=`string`||typeof t.name!=`string`)return null;let n=Date.now();return{id:typeof t.id==`string`&&t.id?t.id:w4(`s`),name:t.name.slice(0,120)||`Sin título`,description:typeof t.description==`string`?t.description.slice(0,500):``,source:t.source,language:t.language===`pinets-js`?`pinets-js`:`pine`,category:typeof t.category==`string`&&t.category?t.category:`Otros`,favorite:t.favorite===!0,createdAt:typeof t.createdAt==`number`?t.createdAt:n,updatedAt:typeof t.updatedAt==`number`?t.updatedAt:n,...typeof t.exampleKey==`string`?{exampleKey:t.exampleKey}:{}}}function UZ(){if(!VZ){let e=x4(zZ,null);e===null?(VZ=[],JZ(!1)):(VZ=(Array.isArray(e)?e:[]).map(HZ).filter(e=>e!==null),g8e(VZ))}return VZ}function WZ(){S4(zZ,VZ),BZ.emit()}var GZ=e=>UZ().find(t=>t.id===e);function KZ(e){let t=Date.now(),n=xZ(e.source),r={id:w4(`s`),name:e.name?.trim()||n.title,description:e.description??``,source:e.source,language:e.language,category:e.category??(n.kind===`strategy`?`Estrategias`:`Otros`),favorite:e.favorite??!1,createdAt:t,updatedAt:t,...e.exampleKey?{exampleKey:e.exampleKey}:{}};return UZ().unshift(r),WZ(),r}function qZ(e,t){let n=GZ(e);if(n)return Object.assign(n,t,{updatedAt:Date.now()}),WZ(),n}function p8e(e){VZ=UZ().filter(t=>t.id!==e),WZ()}function m8e(e){let t=GZ(e);if(t)return KZ({...t,name:`${t.name} (copia)`,favorite:!1,exampleKey:void 0})}var h8e={"sr-breakout-pro":6,"sr-breakout-pro-v2":6,"sr-breakout-pro-v3":5,"sr-osc-pro":1,"sr-indices-pro":1,"sr-smart-money-v6":1,"sr-liquidez-pro":1,"sr-triple-confirmacion":2,"sr-ondas":1,"sr-tendencia-4-24":2,"sr-triple-rango-variable":6,"sr-long-short-135":1,"sr-niveles":2,"sr-zonas":1};function g8e(e){let t=!1;for(let[n,r]of Object.entries(h8e)){let i=x4(`lib.seeded.${n}`,0);if((i===!0?1:typeof i==`number`?i:0)>=r)continue;S4(`lib.seeded.${n}`,r);let a=uZ.find(e=>e.key===n);if(!a)continue;let o=Date.now(),s=e.find(e=>e.exampleKey===n);s?s.updatedAt===s.createdAt&&(Object.assign(s,{name:a.name,description:a.description,source:a.source,updatedAt:o,createdAt:o}),t=!0):(e.unshift({id:w4(`s`),name:a.name,description:a.description,source:a.source,language:a.language,category:a.category,favorite:!0,createdAt:o,updatedAt:o,exampleKey:a.key}),t=!0)}t&&S4(zZ,e)}function JZ(e=!0){let t=VZ??UZ(),n=new Set(t.map(e=>e.exampleKey).filter(Boolean)),r=Date.now(),i=0;for(let e of[...uZ].reverse())n.has(e.key)||(t.unshift({id:w4(`s`),name:e.name,description:e.description,source:e.source,language:e.language,category:e.category,favorite:e.key===`demo`,createdAt:r,updatedAt:r,exampleKey:e.key}),i++);return VZ=t,e?WZ():S4(zZ,VZ),i}var _8e=()=>UZ().map(e=>({...e}));function v8e(e){if(!Array.isArray(e))return 0;let t=0;for(let n of e){let e=HZ(n);if(!e)continue;let r=UZ().findIndex(t=>t.id===e.id);r>=0?UZ()[r]=e:UZ().push(e),t++}return WZ(),t}var YZ=e=>e===`pinets-js`?`.js`:`.pine`,XZ=e=>e.normalize(`NFKD`).replace(/[^\w\- .()]+/g,``).trim().replace(/\s+/g,`_`).slice(0,80)||`script`;function ZZ(e,t){return/\.(js|ts|mjs)$/i.test(e)?`pinets-js`:/\.pine$/i.test(e)?`pine`:xZ(t).version===null?`pinets-js`:`pine`}var y8e=null;function b8e(){return y8e??=gZ(()=>import(`./monaco-setup-CW-2AzFp.js`).then(e=>e.setupMonaco()),__vite__mapDeps([0,1]))}var QZ=160,x8e=class{ctx;root;undock=null;monaco=null;editor=null;doc;savedSource;lastError=null;maximized=!1;hiddenByFullscreen=!1;nameEl;dirtyEl;modeSel;codeEl;consoleEl;linkEl;fallback;errorSub=null;saveTimer=0;constructor(e){this.ctx=e;let t=x4(`editorDoc`,null);this.doc=t&&typeof t.source==`string`?t:{name:`Mi indicador`,language:`pine`,source:dZ},this.savedSource=this.doc.libId?GZ(this.doc.libId)?.source??``:``,this.nameEl=F(`span.oc-ed-name`,{title:`Nombre del script`}),this.dirtyEl=F(`span.oc-ed-dirty`,{title:`Cambios sin guardar en la biblioteca`,text:`●`}),this.linkEl=F(`span.oc-ed-link`),this.modeSel=F(`select.oc-select`,{"aria-label":`Modo de ejecución`,"data-testid":`editor-mode`});for(let e of[`pine`,`pinets-js`])this.modeSel.append(F(`option`,{value:e,text:bZ[e]}));this.modeSel.addEventListener(`change`,()=>this.setLanguage(this.modeSel.value)),this.codeEl=F(`div.oc-ed-code`,{"data-testid":`editor-code`}),this.fallback=F(`textarea.oc-ed-fallback`,{spellcheck:`false`,"aria-label":`Código`}),this.consoleEl=F(`div.oc-ed-console`,{role:`log`,"aria-live":`polite`,"data-testid":`editor-console`});let n=F(`div.oc-ed-resize`,{title:`Arrastra para cambiar la altura`});this.wireResize(n);let r=F(`div.oc-ed-bar`,{},F(`div.oc-ed-group`,{},A4(`oc-code`),this.nameEl,this.dirtyEl,this.modeSel,this.linkEl),F(`div.oc-ed-group`,{},j4(`Nuevo script`,{text:`Nuevo`,onClick:()=>void this.newDoc(),testid:`ed-new`}),j4(`Abrir de «Mis indicadores»`,{text:`Abrir`,onClick:()=>void this.openFromLibrary(),testid:`ed-open`}),j4(`Guardar en «Mis indicadores» (Ctrl+S)`,{text:`Guardar`,onClick:()=>void this.saveToLibrary(),testid:`ed-save`}),j4(`Duplicar como un script nuevo`,{text:`Duplicar`,onClick:()=>void this.duplicate()}),j4(`Renombrar`,{text:`Renombrar`,onClick:()=>void this.rename()}),j4(`Importar archivo .pine / .js`,{text:`Importar`,onClick:()=>void this.importFiles()}),j4(`Exportar a archivo`,{text:`Exportar`,onClick:()=>this.exportFile()})),F(`div.oc-ed-group`,{},j4(`Ejecutar: agrega o actualiza el indicador vinculado (Ctrl+Enter)`,{icon:`oc-play`,text:`Ejecutar`,cls:`oc-btn-primary`,onClick:()=>void this.run(),testid:`ed-run`}),j4(`Agregar una instancia nueva al gráfico`,{icon:`oc-plus`,text:`Agregar al gráfico`,onClick:()=>void this.addNew(),testid:`ed-add`}),j4(`Actualizar el indicador vinculado con este código`,{text:`Actualizar indicador`,onClick:()=>void this.updateLinked(),testid:`ed-update`}),j4(`Eliminar del gráfico el indicador vinculado`,{icon:`oc-trash`,text:`Eliminar del gráfico`,onClick:()=>this.removeLinked(),testid:`ed-remove`}),j4(`Detener la ejecución de scripts de este modo`,{icon:`oc-stop`,text:`Detener`,onClick:()=>this.stop(),testid:`ed-stop`})),F(`div.oc-ed-group`,{},j4(`Copia un prompt para convertir este código a PineTS con una IA`,{icon:`oc-ai`,text:`Adaptar con IA`,cls:`oc-btn-ai`,onClick:()=>void this.adaptWithAi(),testid:`ed-ai`}),j4(`Abrir ChatGPT en una pestaña nueva`,{text:`ChatGPT`,onClick:()=>window.open(lZ.chatgpt,`_blank`,`noopener,noreferrer`)}),j4(`Abrir Claude en una pestaña nueva`,{text:`Claude`,onClick:()=>window.open(lZ.claude,`_blank`,`noopener,noreferrer`)})),F(`div.oc-ed-group.oc-ed-right`,{},j4(`Maximizar / restaurar`,{text:`⤢`,onClick:()=>this.toggleMaximize()}),j4(`Ocultar editor`,{text:`✕`,onClick:()=>this.close(),testid:`ed-close`}))),i=F(`div.oc-ed-main`,{},this.codeEl,this.consoleEl);this.root=F(`div.oc-editor`,{"data-testid":`pine-editor`},n,r,i),this.root.style.height=`${Math.max(QZ,x4(`editorHeight`,300))}px`,this.root.addEventListener(`keydown`,e=>{(e.ctrlKey||e.metaKey)&&e.key===`Enter`?(e.preventDefault(),this.run()):(e.ctrlKey||e.metaKey)&&(e.key===`s`||e.key===`S`)&&(e.preventDefault(),this.saveToLibrary())}),this.paintHeader(),this.log(`info`,`Editor listo · PineTS ${v4.pinets}. Modo «Pine Script»: v5/v6 nativo. Modo «PineTS (JavaScript)»: requiere tu permiso y corre aislado.`),e.fullscreen.onDidChange(e=>{e&&this.isOpen?(this.hiddenByFullscreen=!0,this.detach()):!e&&this.hiddenByFullscreen&&(this.hiddenByFullscreen=!1,this.attach())})}get isOpen(){return this.undock!==null}attach(){this.undock||(this.undock=this.ctx.dockStrip(this.root,{position:`above-bottombar`}),this.maximized&&this.undock.cover(!0),this.ensureEditor(),requestAnimationFrame(()=>this.editor?.layout()))}detach(){this.undock?.(),this.undock=null}open(){this.attach(),S4(`editorOpen`,!0),setTimeout(()=>this.editor?.focus(),50)}close(){this.persistDoc(),this.detach(),S4(`editorOpen`,!1)}toggle(){this.isOpen?this.close():this.open()}toggleMaximize(){this.maximized=!this.maximized,this.undock?.cover(this.maximized),requestAnimationFrame(()=>this.editor?.layout())}wireResize(e){e.addEventListener(`pointerdown`,e=>{e.preventDefault();let t=e.clientY,n=this.root.getBoundingClientRect().height,r=e=>{let r=Math.min(window.innerHeight-160,Math.max(QZ,n+(t-e.clientY)));this.root.style.height=`${r}px`,this.editor?.layout()},i=()=>{window.removeEventListener(`pointermove`,r),window.removeEventListener(`pointerup`,i),S4(`editorHeight`,Math.round(this.root.getBoundingClientRect().height))};window.addEventListener(`pointermove`,r),window.addEventListener(`pointerup`,i)})}async ensureEditor(){if(!(this.editor||this.monaco)){this.codeEl.append(F(`div.oc-ed-loading`,{text:`Cargando editor…`}));try{let e=await b8e();this.monaco=e,this.codeEl.replaceChildren(),this.editor=e.editor.create(this.codeEl,{value:this.doc.source,language:this.monacoLanguage(),theme:document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`,automaticLayout:!0,minimap:{enabled:!1},fontSize:13,fontFamily:`'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace`,tabSize:4,insertSpaces:!0,scrollBeyondLastLine:!1,renderWhitespace:`selection`,lineNumbers:`on`,wordWrap:`off`,fixedOverflowWidgets:!0}),this.editor.onDidChangeModelContent(()=>{this.doc.source=this.editor.getValue(),this.paintHeader(),window.clearTimeout(this.saveTimer),this.saveTimer=window.setTimeout(()=>this.persistDoc(),600)}),new MutationObserver(()=>{e.editor.setTheme(document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`)}).observe(document.documentElement,{attributes:!0,attributeFilter:[`data-oc-theme`]})}catch(e){console.error(`[editor] Monaco no cargó`,e),this.codeEl.replaceChildren(this.fallback),this.fallback.value=this.doc.source,this.fallback.addEventListener(`input`,()=>{this.doc.source=this.fallback.value,this.paintHeader(),this.persistDoc()}),this.log(`warn`,`No se pudo cargar Monaco; se usa un editor de texto simple.`)}}}monacoLanguage(){return this.doc.language===`pinets-js`?`javascript`:`pine`}source(){return this.editor?this.editor.getValue():this.fallback.isConnected?this.fallback.value:this.doc.source}setSource(e){if(this.doc.source=e,this.editor){let t=this.editor.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.editor.setValue(e)}else this.fallback.value=e;this.clearMarkers()}setLanguage(e){this.doc.language=e;let t=this.editor?.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.paintHeader(),this.persistDoc();let n=SZ(this.source(),e);n&&this.log(`warn`,n)}persistDoc(){this.doc.source=this.source(),S4(`editorDoc`,this.doc)}loadDoc(e){this.doc={...e},this.savedSource=e.libId?GZ(e.libId)?.source??``:``,this.modeSel.value=e.language,this.setSource(e.source),this.lastError=null,this.paintHeader(),this.persistDoc(),this.isOpen||this.open()}linked(){return this.doc.linkedId?this.ctx.chart.indicators().find(e=>e.id===this.doc.linkedId)??null:null}paintHeader(){this.nameEl.textContent=this.doc.name,this.modeSel.value=this.doc.language;let e=!this.doc.libId||this.source()!==this.savedSource;this.dirtyEl.style.visibility=e?`visible`:`hidden`;let t=this.linked();this.linkEl.textContent=t?`vinculado: ${xZ(t.source??``).title}`:`sin vincular al gráfico`,this.linkEl.classList.toggle(`on`,!!t)}async confirmDiscard(){return!(this.doc.libId?this.source()!==this.savedSource:this.source().trim()!==``&&this.source()!==`//@version=6
 indicator("Mi indicador", overlay=true)
 len = input.int(20, "Longitud", minval=1)
 plot(ta.sma(close, len), "SMA", color=#7b61ff, linewidth=2)
