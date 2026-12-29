@@ -79,12 +79,13 @@ const BIG={BTCUSDT:100000,ETHUSDT:50000,SOLUSDT:25000,BNBUSDT:20000,XRPUSDT:2500
 const S={lastA:0,sym:'BTCUSDT',view:'lib',gen:0,bids:new Map(),asks:new Map(),uid:0,ready:false,br:10,cols:[],tr:new Map(),px:new Map(),pri:1/0,prt:1/0,k1:[],liq:null,lib:Object.assign({esc:!new URLSearchParams(location.search).get('pane'),vol:true,min:0},JSON.parse(localStorage.getItem('sr.lib'+(new URLSearchParams(location.search).get('pane')?'.p':''))||'{}')),capa:Object.assign({liq:true,per:true,del:false,cvd:true,pb:true,vw:false,real:true,fz:false,niv:innerWidth>=700,ema:false,bb:false,vv:false},JSON.parse(localStorage.getItem('sr.liq.capas')||'{}')),pos:null,span:{lib:.022,liq:.07},cen:{lib:null,liq:null},hover:null,lev:null,price:0};
 const nice=x=>{const e=Math.pow(10,Math.floor(Math.log10(x))),f=x/e;return(f<1.5?1:f<3.5?2.5:f<7.5?5:10)*e};
 const dec=x=>{const s=String(+x.toPrecision(8));return s.includes('e-')?+s.split('e-')[1]:(s.split('.')[1]||'').length};
-const fP=p=>p.toLocaleString('es-ES',{minimumFractionDigits:Math.min(6,dec(S.br)),maximumFractionDigits:Math.min(6,dec(S.br))});
+const NF=[],nf=d=>NF[d]??=new Intl.NumberFormat('es-ES',{minimumFractionDigits:d,maximumFractionDigits:d}),HM=new Intl.DateTimeFormat('es-ES',{hour:'2-digit',minute:'2-digit'}),HMS=new Intl.DateTimeFormat('es-ES',{hour:'2-digit',minute:'2-digit',second:'2-digit'}),DM=new Intl.DateTimeFormat('es-ES',{day:'numeric',month:'short'}),FNY=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const fP=p=>nf(Math.min(6,dec(S.br))).format(p);
 const fU=v=>v>=1e6?(v/1e6).toFixed(1)+' M$':v>=1e3?(v/1e3).toFixed(0)+' k$':v.toFixed(0)+' $';
 const fQ=v=>v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e4?(v/1e3).toFixed(0)+'k':v>=1e3?(v/1e3).toFixed(1)+'k':v>=100?v.toFixed(0):v>=10?v.toFixed(1):v.toFixed(2);
 const pct=p=>{const d=100*(p/S.price-1);return(d>=0?'+':'')+d.toFixed(2)+' %'};
 const hace=t=>{const m=Math.round((Date.now()-t)/6e4);return m<60?m+' min':m<2880?Math.round(m/60)+' h':Math.round(m/1440)+' días'};
-const hm=t=>new Date(t).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
+const hm=t=>HM.format(t);
 async function getJ(q){let err;for(const h of REST)try{const r=await fetch(h+q);if(!r.ok)throw new Error(r.status);return await r.json()}catch(e){err=e;if(e.message==='400')break}throw err}
 function stat(ok,t){$('stat').innerHTML=`<i class="${ok?'ok':''}"></i><span class="t">Binance · </span>${t}`}
 
@@ -154,8 +155,9 @@ function calcLiq(ks,sx=0){const lev=sx?LEV.filter(l=>l[0]===sx):LEV,pr=ks[ks.len
 async function loadLiq(gen){const ks=(await getJ(`/api/v3/klines?symbol=${S.sym}&interval=${$('tf').value}&limit=700`)).map(kl);if(gen!==S.gen)return;S.liq=calcLiq(ks,+$('lev').value);S.liq.t=Date.now();S.price=ks[ks.length-1].c;S.abs=absCVD(ks);S.pb=null;cards();sched();velasPB(gen).catch(()=>{});if(!S.sem)semana(gen).catch(()=>{})}
 
 // ── perfiles: semana, día previo y sesión en curso ──
-const NYo=t=>{const p=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(t),g=k=>+p.find(x=>x.type===k).value,d0=Math.floor(t/DAY)*DAY,off=Math.round((t-d0)/6e4)-(g('hour')*60+g('minute'));return d0+(570+((off+1440)%1440))*6e4};
-function sesion(){const n=Date.now(),d=Math.floor(n/DAY)*DAY,ny=NYo(n);return n<d+8*36e5?['Asia',d,'#1fb89a']:n<ny?['Londres',d+8*36e5,'#5b9bf0']:['Nueva York',ny,'#c07bf0']}
+const NYo=t=>{const p=FNY.formatToParts(t),g=k=>+p.find(x=>x.type===k).value,d0=Math.floor(t/DAY)*DAY,off=Math.round((t-d0)/6e4)-(g('hour')*60+g('minute'));return d0+(570+((off+1440)%1440))*6e4};
+let SES=null;function sesion(){const m=Math.floor(Date.now()/6e4);if(SES?.[0]!==m)SES=[m,sesion0()];return SES[1]}
+function sesion0(){const n=Date.now(),d=Math.floor(n/DAY)*DAY,ny=NYo(n);return n<d+8*36e5?['Asia',d,'#1fb89a']:n<ny?['Londres',d+8*36e5,'#5b9bf0']:['Nueva York',ny,'#c07bf0']}
 async function semana(gen){const n=Date.now(),d=Math.floor(n/DAY),lun=(d-(d+3)%7)*DAY,ks=(await getJ(`/api/v3/klines?symbol=${S.sym}&interval=15m&startTime=${lun}&limit=700`)).map(kl);if(gen!==S.gen)return;S.sem=perfil(ks);if(S.sem){S.sem.t=lun;S.sem.h=Math.max(...ks.map(k=>k.h));S.sem.l=Math.min(...ks.map(k=>k.l))}sched()}
 function perfiles(){const d0=Math.floor(Date.now()/DAY)*DAY,[n,t,c]=sesion(),o=[];if(S.sem)o.push(['Semana',S.sem,S.sem.t,'#e0673a']);if(S.ayer)o.push(['Día previo',S.ayer,d0-DAY,'#d9b25a']);
   if(S.k1.length){const k=S.k1[S.k1.length-1].t+'|'+n;if(S.sesK!==k){S.sesK=k;S.ses=perfil(S.k1.filter(k=>k.t>=t))}if(S.ses)o.push([n,S.ses,t,c])}return o}
@@ -219,11 +221,12 @@ function eje(hi,lo,y,X){const st=nice((hi-lo)/Math.max(4,H/70));x.font=F;x.textA
 function linea(Y,a,b,c,dash){x.strokeStyle=c;x.setLineDash(dash||[]);x.beginPath();x.moveTo(a,Math.round(Y)+.5);x.lineTo(b,Math.round(Y)+.5);x.stroke();x.setLineDash([])}
 function draw(){if(!W)return;calc();x.fillStyle='#0b0e11';x.fillRect(0,0,W,H);x.lineWidth=1;
   if(!S.price)return tag('Cargando datos reales…',12,20,'#7d8896');S.view==='lib'?drawLib():drawLiq()}
-function rango(){const c=S.cen[S.view]??(S.view==='lib'?ancla():S.price),s=S.span[S.view];return[c*(1+s/2),c*(1-s/2)]}
+function rango(){const c=S.cen[S.view]??(S.view==='lib'?ancla():anclaMapa()),s=S.span[S.view];return[c*(1+s/2),c*(1-s/2)]}
 // tiempo visible: en Auto empieza en 2 min y crece con lo grabado hasta 15
 function ventana(){const v=+$('win').value;if(v)return v*6e4;const n=Date.now(),c=S.cols;let t=n;for(let i=c.length-1;i>=0&&t-c[i].t<6e4;i--)t=c[i].t;return Math.max(12e4,Math.min(9e5,(n-t)*1.15))}
 // el centro solo se mueve cuando el precio se acerca a un borde, y lo hace despacio
 function ancla(){const s=S.span.lib;if(!S.cl||Math.abs(S.price/S.cl-1)>s*.6)S.cl=S.price;const d=S.price/S.cl-1;if(Math.abs(d)>s*.3)S.gl=true;if(S.gl){S.cl+=(S.price-S.cl)*.1;if(Math.abs(d)<s*.03)S.gl=false}return S.cl}
+function anclaMapa(){const s=S.span.liq;if(!S.cq||Math.abs(S.price/S.cq-1)>s*.5)S.cq=S.price;const d=S.price/S.cq-1;if(Math.abs(d)>s*.22)S.gq=true;if(S.gq){S.cq+=(S.price-S.cq)*.12;if(Math.abs(d)<s*.02)S.gq=false;else if(!quieto)sched();else S.cq=S.price}return S.cq}
 const lienzo=()=>document.createElement('canvas');
 // mapa de calor: una celda por segundo y nivel, en una imagen pequeña que luego se estira
 function calor(hi,lo,g,win,now){const vr=g*S.br,bs=Math.max(1000,Math.ceil(win/720/1000)*1000),r0=Math.floor(lo/vr)-1,r1=Math.ceil(hi/vr)+1,nr=r1-r0,t1=(Math.floor(now/bs)+1)*bs,nc=Math.ceil(win/bs)+2,t0=t1-nc*bs,C=S.cols,u=C[C.length-1],key=[r0,nr,g,bs,t1,u?.t,S.br,C.length].join();if(S.hm?.key===key)return S.hm;
@@ -259,7 +262,7 @@ function drawLib(){const[hi,lo]=rango(),PH=H-18,y=p=>(hi-p)/(hi-lo)*PH,mob=W<700
   // barras de esas operaciones, abajo
   let uw=-99;for(const b of o){const z=5+36*b.u/mx;x.fillStyle=b.sell?'#ea3943e0':'#16c784e0';x.fillRect(b.X-2.5,PH-z,5,z);if(b.u>mx*.4&&b.X-uw>42){uw=b.X;x.font=F;x.textAlign='center';x.textBaseline='middle';x.fillStyle='#e6edf3';x.fillText(fQ(b.u),b.X,PH-z-8)}}
   x.restore();
-  for(let i=0,T=win/4;i<4;i++){const t=now-win+T*(i+.5);x.fillStyle='#7d8896';x.font=F;x.textAlign='center';x.textBaseline='middle';x.fillText(new Date(t).toLocaleTimeString('es-ES',win<=6e5?{hour:'2-digit',minute:'2-digit',second:'2-digit'}:{hour:'2-digit',minute:'2-digit'}),tx(t),H-8)}
+  for(let i=0,T=win/4;i<4;i++){const t=now-win+T*(i+.5);x.fillStyle='#7d8896';x.font=F;x.textAlign='center';x.textBaseline='middle';x.fillText((win<=6e5?HMS:HM).format(t),tx(t),H-8)}
   // perfil de hoy
   if(VO){x.fillStyle='#0a0f16';x.fillRect(X1,0,VO,PH);for(const[r,[b,s]]of S.hoy.m){const Y=y((r+1)*S.br);if(Y>PH||Y<-9)continue;const p=(r+.5)*S.br,va=p<S.hoy.vah&&p>S.hoy.val;x.fillStyle=va?'#f0b90ba0':'#f0b90b48';x.fillRect(X1+2,Y,(VO-6)*(b+s)/S.hoy.max,Math.max(1,S.br/(hi-lo)*PH))}x.font=F;x.fillStyle='#9aa6b4';x.textAlign='left';x.textBaseline='middle';x.fillText('Vol. hoy',X1+4,9)}
   // curva de órdenes esperando ahora, con la cantidad en cada nivel
@@ -281,11 +284,11 @@ function drawLib(){const[hi,lo]=rango(),PH=H-18,y=p=>(hi-p)/(hi-lo)*PH,mob=W<700
   linea(y(S.price),X0,W-AX,'#ffffff60',[2,3]);tag(fP(S.price),W-AX+1,y(S.price),'#0b0e11','#f0f3f6');
   S.geo={y,hi,lo,PH,X0,X1,g,vr,tx,now,win}}
 const mix=(c,a)=>c+Math.round(a*255).toString(16).padStart(2,'0');
-function drawLiq(){const L=S.liq;if(!L)return tag('Cargando gráfico…',12,20,'#7d8896');const[hi,lo]=rango(),CH=S.capa.cvd?Math.max(64,H*.2):0,PH=H-18-CH,y=p=>(hi-p)/(hi-lo)*PH,mob=W<700,AX=mob?62:72,X1=W-AX,BW=S.bw||(mob?5:8),m=mob?12:Math.max(12,Math.round(W*.14/BW)),bw=BW,n=X1/bw,mo=Math.max(0,L.ks.length+m-n+3),off=Math.max(0,Math.min(S.off||0,mo)),iv=L.ks.length+m-n-off,i0=Math.max(0,Math.floor(iv)),iN=Math.min(L.ks.length,Math.ceil(iv+n)+1),X=i=>(i-iv)*bw,h=L.r/(hi-lo)*PH,t0=L.ks[0].t,dt=MS[$('tf').value],xT=t=>X((t-t0)/dt),K=S.capa;
+function drawLiq(){const L=S.liq;if(!L)return tag('Cargando gráfico…',12,20,'#7d8896');const[hi,lo]=rango(),CH=S.capa.cvd&&H>300?Math.max(64,H*.2):0,PH=H-18-CH,y=p=>(hi-p)/(hi-lo)*PH,mob=W<700,AX=mob?62:72,X1=W-AX,BW=S.bw||(mob?5:8),m=mob?12:Math.max(12,Math.round(W*.14/BW)),bw=BW,n=X1/bw,mo=Math.max(0,L.ks.length+m-n+3),off=Math.max(0,Math.min(S.off||0,mo)),iv=L.ks.length+m-n-off,i0=Math.max(0,Math.floor(iv)),iN=Math.min(L.ks.length,Math.ceil(iv+n)+1),X=i=>(i-iv)*bw,h=L.r/(hi-lo)*PH,t0=L.ks[0].t,dt=MS[$('tf').value],xT=t=>X((t-t0)/dt),K=S.capa;
   const C=f=>f<.42?`rgba(24,160,100,${.2+f*.8})`:f<.75?`rgba(206,190,45,${.45+f*.4})`:`rgba(226,38,48,${.6+f*.4})`;
   const et=[];x.save();x.beginPath();x.rect(0,0,X1,PH);x.clip();
-  if(K.liq){for(const z of L.seg){const Y=y((z.row+1)*L.r);if(z.end<i0||Y>PH||Y+h<0)continue;for(let j=0;j<z.st.length;j++){const a=Math.max(i0,z.st[j][0]),b=j+1<z.st.length?z.st[j+1][0]:z.end+(z.vivo?1:0);if(b<=a)continue;const f=Math.min(1,z.st[j][1]/L.ref);if(f<(K.fz?.42:.2))continue;x.fillStyle=C(f);x.fillRect(X(a),Y+.5,(b-a)*bw,Math.max(1,h-1))}}
-    if(bw>=5){x.fillStyle='#0b0e1170';for(let i=i0;i<=iN;i++)x.fillRect(X(i),0,1,PH)}}
+  if(K.liq){const D=cv.width/W,key=[hi,lo,iv,bw,W,H,D,K.fz,L.ref,CH].join();if(S.capaL?.L!==L||S.capaL.key!==key){const l=S.capaL?.l||lienzo();if(l.width!==cv.width||l.height!==cv.height){l.width=cv.width;l.height=cv.height}const q=l.getContext('2d');q.setTransform(D,0,0,D,0,0);q.clearRect(0,0,W,H);for(const z of L.seg){const Y=y((z.row+1)*L.r);if(z.end<i0||Y>PH||Y+h<0)continue;for(let j=0;j<z.st.length;j++){const a=Math.max(i0,z.st[j][0]),b=j+1<z.st.length?z.st[j+1][0]:z.end+(z.vivo?1:0);if(b<=a)continue;const f=Math.min(1,z.st[j][1]/L.ref);if(f<(K.fz?.42:.2))continue;q.fillStyle=C(f);q.fillRect(X(a),Y+.5,(b-a)*bw,Math.max(1,h-1))}}
+    if(bw>=5){q.fillStyle='#0b0e1170';for(let i=i0;i<=iN;i++)q.fillRect(X(i),0,1,PH)}S.capaL={L,key,l}}x.drawImage(S.capaL.l,0,0,W,H)}
   // perfiles
   if(K.per||K.del){for(const[nm,P,t,c]of perfiles()){const x0=Math.max(0,xT(t)),w=Math.min(mob?70:130,X1*.16),x9=Math.min(X1,X(iN));if(x0>X1-20)continue;const ph=S.br/(hi-lo)*PH;
       if(K.per||K.del)for(const[r,[b,q]]of P.m){const p=(r+.5)*S.br,Y=y((r+1)*S.br);if(Y>PH||Y+ph<0)continue;const va=p<P.vah&&p>P.val,W1=w*(b+q)/P.max,hh=Math.max(1,ph-.3);if(K.del){const wb=W1*b/(b+q||1);x.fillStyle=mix('#16c784',va?.6:.28);x.fillRect(x0,Y,wb,hh);x.fillStyle=mix('#ea3943',va?.6:.28);x.fillRect(x0+wb,Y,W1-wb,hh)}else{x.fillStyle=mix(c,va?.5:.2);x.fillRect(x0,Y,W1,hh)}}
@@ -312,7 +315,7 @@ if(P.poc<hi&&P.poc>lo){linea(y(P.poc),x9,X1,mix(c,.5));et.push([y(P.poc),`${mob?
   if(CH){const y0=PH;let ac=0;const v=[];for(let i=0;i<iN;i++){const o=ac;ac+=2*L.ks[i].tb-L.ks[i].q;if(i>=i0)v.push([i,o,ac])}const mx=Math.max(...v.map(q=>Math.max(q[1],q[2]))),mn=Math.min(...v.map(q=>Math.min(q[1],q[2]))),yc=p=>y0+22+(mx-p)/((mx-mn)||1)*(CH-28);x.fillStyle='#0d1116';x.fillRect(0,y0,W,CH);linea(y0,0,W,'#1f2630');
     for(const[i,o,c]of v){x.fillStyle=c>=o?'#16c784':'#ea3943';x.fillRect(X(i)+bw*.14,Math.min(yc(o),yc(c)),bw*.72,Math.max(1,Math.abs(yc(o)-yc(c))))}
     tag('CVD',4,y0+11,'#d6dde6','#0d1116');if(S.abs)tag(mob?S.abs[0].replace(': alguien absorbe',', absorben'):S.abs[0],36,y0+11,S.abs[1],'#0d1116')}
-  const T=Math.max(1,Math.ceil((mob?80:110)/bw));x.font=F;x.textAlign='center';x.textBaseline='middle';x.fillStyle='#7d8896';for(let i=i0+(T>>1);i<iN;i+=T){const d=new Date(L.ks[i].t);x.fillText(dt<36e5?hm(d):d.toLocaleDateString('es-ES',{day:'numeric',month:'short'}),X(i),H-8)}
+  const T=Math.max(1,Math.ceil((mob?80:110)/bw));x.font=F;x.textAlign='center';x.textBaseline='middle';x.fillStyle='#7d8896';for(let i=i0+(T>>1);i<iN;i+=T){const d=new Date(L.ks[i].t);x.fillText(dt<36e5?hm(d):DM.format(d),X(i),H-8)}
   x.fillStyle='#0b0e11';x.fillRect(X1,0,AX,PH);eje(hi,lo,y,X1);
   if(K.liq)(S.wl||[]).forEach((p,i)=>{if(p&&p<hi&&p>lo){const c=i%2?'#ff8a92':'#6cc4ea';linea(y(p),0,X1,mix(c,.7),[5,4]);et.push([y(p),`${i%2?'Largos':'Cortos'} ${fP(p)}${mob?'':' · '+pct(p)}`,c])}});
   // etiquetas del margen derecho, sin pisarse
@@ -356,7 +359,7 @@ function calc(){const v=S.view==='liq'&&!!S.pos;if($('calc').hidden===v){$('calc
 // ── operar: usa la cuenta del terminal cuando esta página está abierta dentro de él ──
 function TR(){try{return parent!==window&&parent.srTrade||null}catch(e){return null}}
 const misOps=(k='positions')=>{const t=TR();return t&&!document.body.classList.contains('pane')?t.cuenta()[k].filter(o=>o.symbol==='BINANCE:'+S.sym):[]};
-const f2=(v,d=2)=>v.toLocaleString('es-ES',{minimumFractionDigits:d,maximumFractionDigits:d});
+const f2=(v,d=2)=>nf(d).format(v);
 function nota(t){const m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(aviso.t);aviso.t=setTimeout(()=>m.style.display='none',4500)}
 function lanza(q,tipo){const t=TR();if(!t)return nota('Abre Liquidez desde el terminal para poder operar');const e=tipo==='market'?S.price:q.e,D=q.d*(e-q.sl)/e,lev=+$('lx').value;if(!(D>0))return nota('El stop está al lado equivocado del precio');if(D>=1/lev-.004)return nota(`Con ${lev}x se liquidaría antes de llegar al stop: baja el apalancamiento`);
   const V=KQ.kc*KQ.kr/100/(D+(KQ.ke+KQ.ks)/100),r=t.abrir({type:tipo,symbol:'BINANCE:'+S.sym,side:q.d,qty:V/e,price:e,lev,marginMode:'isolated',sl:q.sl,tp:q.tp});if(r)return nota(r);S.pos=null;S.arm=0;marca();ops();sched();nota(`${q.d>0?'Largo':'Corto'} ${lev}x ${tipo==='market'?'abierto':'pendiente en '+fP(e)} · ${fU(V)} · riesgo ${f2(KQ.kc*KQ.kr/100)} $`)}
@@ -451,7 +454,7 @@ async function start(){const gen=++S.gen;carga();conecta();pintaTf();for(const b
 $('sym').onchange=()=>{S.sym=$('sym').value;start()};
 setInterval(miraAlertas,1000);setInterval(viva,4000);setTimeout(monedas,1500);setInterval(monedas,30000);
 // el libro se mueve seguido; el gráfico, cuatro veces por segundo
-const quieto=matchMedia('(prefers-reduced-motion:reduce)').matches;setInterval(()=>{if(S.view==='lib'&&!document.hidden&&S.price)sched()},quieto?1000:innerWidth<700?66:40);
+const quieto=matchMedia('(prefers-reduced-motion:reduce)').matches;setInterval(()=>{if(S.view==='lib'&&!document.hidden&&S.price)sched()},quieto?1000:innerWidth<700?50:33);
 setInterval(()=>{if(S.view==='liq'&&S.liq&&!document.hidden&&S.price!==S.pu){S.pu=S.price;const k=S.liq.ks[S.liq.ks.length-1];if(Date.now()<k.t+MS[$('tf').value]){k.c=S.price;k.h=Math.max(k.h,k.c);k.l=Math.min(k.l,k.c)}else if(Date.now()>k.t+MS[$('tf').value]+1200&&Date.now()-(S.nv||0)>5e3){S.nv=Date.now();loadLiq(S.gen).catch(()=>{})}sched()}},250);
 setInterval(()=>{if(S.view==='liq'&&S.liq&&!document.hidden){const k=S.liq.ks[S.liq.ks.length-1];if(Date.now()<k.t+MS[$('tf').value]&&S.price){k.c=S.price;k.h=Math.max(k.h,k.c);k.l=Math.min(k.l,k.c)}sched()}},1000);
 new ResizeObserver(size).observe($('wrap'));

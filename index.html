@@ -56,7 +56,8 @@
             if (!window.srAbrir || document.getElementById('oc-splash')) return;
             clearInterval(t);
             if (v) window.srAbrir(v);
-            if (v !== 1 && innerWidth >= 900) setTimeout(function () { window.srAbrir(1, true); }, 6000);
+            var vn = 0; try { vn = (JSON.parse(localStorage.getItem('sr.ventanas')) || {}).n; } catch (e) {} // con ventanas abiertas ya se graba el libro ahí
+            if (v !== 1 && !vn && innerWidth >= 900) setTimeout(function () { window.srAbrir(1, true); }, 6000);
           }, 250);
           // copia cada cierre al diario, aunque no esté abierto
           var visto = '';
@@ -90,5 +91,6 @@
         <script src="./barra.js" defer></script>
         <script src="./nasdaq.js" defer></script>
         <script src="./operaciones.js" defer></script>
+        <script src="./ventanas.js" defer></script>
     </body>
 </html>

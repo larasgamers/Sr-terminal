@@ -2,7 +2,7 @@
    Se arrastra por el borde de arriba para agrandarlo o achicarlo, y se pliega. Dinero simulado (window.srTrade). */
 (function () {
   'use strict';
-  var MOV = Math.min(screen.width, screen.height) < 700, T, R, cab, cuerpo, tabs = {}, total, plg, filas = {}, firma = '', ed = null, C = { abierto: !MOV, alto: MOV ? 262 : 210, tab: 'pos' };
+  var MOV = Math.min(screen.width, screen.height) < 700, T, R, cab, cuerpo, tabs = {}, total, plg, filas = {}, firma = '', ed = null, sube = false, hubo = null, C = { abierto: !MOV, alto: MOV ? 262 : 210, tab: 'pos' };
   try { Object.assign(C, JSON.parse(localStorage.getItem('sr.operaciones'))); } catch (e) {}
   var graba = function () { try { localStorage.setItem('sr.operaciones', JSON.stringify(C)); } catch (e) {} };
   var el = function (t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
@@ -32,7 +32,7 @@
   function tope() { var m = principal().getBoundingClientRect(), b = document.getElementById('srb'); return Math.max(110, (m.height - (b ? b.offsetHeight : 0)) * (MOV ? .62 : .7)); }
   function mide() {
     var a = document.getElementById('app'), m = principal(); if (!a || !m || !R) return;
-    var A = a.getBoundingClientRect(), M = m.getBoundingClientRect(), v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--srb')) || 0, h = R.hidden ? 0 : C.abierto ? Math.min(C.alto, tope()) : 38;
+    var A = a.getBoundingClientRect(), M = m.getBoundingClientRect(), v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--srb')) || 0, vacio = !MOV && !sube && C.tab === 'pos' && !T.cuenta().positions.length, h = R.hidden ? 0 : C.abierto ? Math.min(vacio ? 92 : C.alto, tope()) : 38;
     R.style.left = M.left - A.left + 'px'; R.style.width = M.width + 'px'; R.style.bottom = A.bottom - M.bottom + v + 'px'; R.style.height = h + 'px';
     cuerpo.hidden = !C.abierto; plg.textContent = C.abierto ? '▾' : '▴'; plg.setAttribute('aria-label', C.abierto ? 'Plegar operaciones' : 'Desplegar operaciones'); plg.setAttribute('aria-expanded', C.abierto);
     document.documentElement.style.setProperty('--sro', h + 'px');
@@ -40,9 +40,9 @@
   function abre(si) { C.abierto = si; if (C.alto < 110) C.alto = MOV ? 262 : 210; graba(); firma = ''; mide(); pinta(); }
   function arrastra(asa) {
     var y0, h0, mueve = false;
-    asa.addEventListener('pointerdown', function (e) { y0 = e.clientY; h0 = R.offsetHeight; mueve = true; asa.setPointerCapture(e.pointerId); e.preventDefault(); });
+    asa.addEventListener('pointerdown', function (e) { y0 = e.clientY; h0 = R.offsetHeight; mueve = sube = true; asa.setPointerCapture(e.pointerId); e.preventDefault(); });
     asa.addEventListener('pointermove', function (e) { if (!mueve) return; var h = h0 + y0 - e.clientY; if (h < 80) { if (C.abierto) { C.abierto = false; mide(); } } else { var nv = !C.abierto; C.abierto = true; C.alto = Math.max(110, Math.min(tope(), h)); mide(); if (nv) { firma = ''; pinta(); } } });
-    ['pointerup', 'pointercancel'].forEach(function (k) { asa.addEventListener(k, function () { mueve = false; graba(); }); });
+    ['pointerup', 'pointercancel'].forEach(function (k) { asa.addEventListener(k, function () { mueve = sube = false; graba(); mide(); }); });
     asa.addEventListener('keydown', function (e) { var d = e.key === 'ArrowUp' ? 30 : e.key === 'ArrowDown' ? -30 : 0; if (!d) return; e.preventDefault(); if (!C.abierto) return d > 0 && abre(true); if (C.alto + d < 110) return abre(false); C.alto = Math.min(tope(), C.alto + d); graba(); mide(); });
   }
   var ver = function (s) { try { if (T.simbolo() !== s) window.__ws.chart.setMarket({ symbol: s }); } catch (e) {} };
@@ -96,7 +96,7 @@
   var hora = function (t) { return new Date(t).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); };
   function pinta() {
     var c = T.cuenta(), P = c.positions, O = c.orders, H = c.history, hay = P.length + O.length > 0, oc = MOV && !hay && !C.abierto;
-    if (R.hidden !== oc) { R.hidden = oc; mide(); } if (oc) return;
+    var est = C.tab + !P.length; if (R.hidden !== oc || hubo !== est) { R.hidden = oc; hubo = est; mide(); } if (oc) return;
     pon(tabs.pos, MOV ? 'Abiertas ' + P.length : 'Posiciones (' + P.length + ')'); pon(tabs.ord, MOV ? 'Órdenes ' + O.length : 'Órdenes (' + O.length + ')'); pon(tabs.his, 'Historial'); Object.keys(tabs).forEach(function (k) { tabs[k].setAttribute('aria-selected', C.tab === k); });
     var u = 0, m = 0; P.forEach(function (p) { u += T.pnl(p); m += T.margen(p); });
     pon(total, P.length ? MOV ? sg(u, Math.abs(u) >= 100 ? 0 : 2) + ' $' : 'P/L abierto ' + sg(u, 2) + ' USDT (' + sg(m ? u / m * 100 : 0, 1) + ' %)' : MOV ? '' : 'Libre ' + num(T.libre(), 2) + ' USDT', 'tot ' + (P.length ? col(u) : 'm'));

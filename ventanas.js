@@ -1,0 +1,105 @@
+/* Ventanas junto al gráfico (PC) y herramientas de soportes y resistencias en la barra de dibujo. */
+(function () {
+  'use strict';
+  var ANCHO = innerWidth >= 900 && Math.min(screen.width, screen.height) >= 600, T, W;
+  var el = function (t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+  var bot = function (t, f, c, a) { var b = el('button', c || '', t); b.type = 'button'; b.onclick = f; if (a) { b.setAttribute('aria-label', a); b.title = a; } return b; };
+  var icono = function (d) { return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>'; };
+  var css = '#srv{position:absolute;z-index:4;display:flex;flex-direction:column;box-sizing:border-box;background:#0b0e11;border-left:1px solid #17403a;font:500 13px/1.2 "Montserrat Variable",Montserrat,system-ui,sans-serif;color:#d9e8e5}#srv[hidden]{display:none}#srv .v{flex:1 1 0;min-height:90px;display:flex;flex-direction:column;position:relative}#srv .c{display:flex;align-items:center;gap:6px;flex:0 0 32px;padding:0 4px 0 8px;background:#071a18;border-bottom:1px solid #12322d}#srv select{font:inherit;font-weight:600;color:#fff;background:#0c2724;border:1px solid #21504a;border-radius:6px;min-height:25px;padding:0 4px;max-width:180px}#srv .s{color:#9dbbb5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto}#srv button{font:inherit;color:#9dbbb5;background:none;border:0;border-radius:6px;min-width:28px;min-height:26px;cursor:pointer}#srv button:hover{color:#fff;background:#12322d}#srv iframe{flex:1;min-height:0;width:100%;border:0;background:#0b0e11}'
+    + '#srv .ax,#srv .ay{position:absolute;z-index:3;touch-action:none}#srv .ax{left:-5px;top:0;bottom:0;width:10px;cursor:ew-resize}#srv .ay{left:0;right:0;top:-5px;height:10px;cursor:ns-resize}#srv .ax:hover,#srv .ax:focus-visible,#srv .ay:hover,#srv .ay:focus-visible{background:#1fc69b80;outline:0}#srv.mueve iframe{pointer-events:none}'
+    + '.vela-ws-main{padding-right:var(--srw,0px)}.srhb{display:flex;align-items:center;justify-content:center;width:36px;height:36px;margin:0 auto;flex:0 0 auto;border:0;border-radius:8px;background:none;color:inherit;cursor:pointer}.srhb:hover,.srhb[aria-expanded=true]{background:#12322d;color:#fff}.srhb.on{color:#1fc69b}.srhb:focus-visible,#srm button:focus-visible,#srv button:focus-visible,#srv select:focus-visible{outline:2px solid #5be0c4;outline-offset:-2px}'
+    + '.vela-dd-list{display:flex;flex-direction:column}.vela-dd-list>.vela-dd-row[role=button]{order:-1;color:#8ff0dc}#srm{position:fixed;z-index:9500;width:264px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;box-sizing:border-box;padding:8px;background:#071a18;border:1px solid #21504a;border-radius:12px;box-shadow:0 14px 40px #000a;color:#d9e8e5;font:500 14px/1.3 "Montserrat Variable",Montserrat,system-ui,sans-serif}#srm h6{margin:8px 8px 4px;font-size:12px;font-weight:600;color:#9dbbb5}#srm h6:first-child{margin-top:2px}#srm button{display:flex;align-items:center;gap:10px;width:100%;min-height:38px;padding:4px 8px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}#srm button:hover,#srm button[aria-checked=true]{background:#12322d}#srm button[aria-checked=true]{color:#7ff0cf}#srm small{display:block;font-size:12px;color:#9dbbb5}#srm i{flex:0 0 12px;height:12px;border-radius:3px}#srm svg{flex:0 0 18px}'
+    + '#srp{position:fixed;z-index:9400;left:50%;top:58px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;width:max-content;max-width:calc(100vw - 16px);box-sizing:border-box;padding:8px 8px 8px 14px;border-radius:10px;background:#1fc69b;color:#04211b;font:600 14px/1.3 "Montserrat Variable",Montserrat,system-ui,sans-serif}#srp button{border:0;border-radius:7px;min-height:32px;padding:0 10px;background:#04211b;color:#fff;font:inherit;cursor:pointer;white-space:nowrap}'
+    + 'html[data-oc-theme=light] #srv .c,html[data-oc-theme=light] #srm{background:#f3f8f7;color:#12302c;border-color:#c9dcd8}html[data-oc-theme=light] #srv select{background:#fff;color:#12302c;border-color:#bdd3ce}html[data-oc-theme=light] #srm small,html[data-oc-theme=light] #srm h6,html[data-oc-theme=light] #srv .s,html[data-oc-theme=light] #srv button{color:#4c6963}html[data-oc-theme=light] .srhb:hover,html[data-oc-theme=light] #srm button:hover,html[data-oc-theme=light] #srm button[aria-checked=true],html[data-oc-theme=light] #srv button:hover{background:#dcebe8;color:#0d2b27}';
+
+  /* ───── ventanas ───── */
+  var C = { n: 0, v: ['liq', 'lib'], w: .38, h: .5 }, VS = { liq: 'Mapa de liquidez', lib: 'Libro de órdenes', fp: 'Footprint' }, D, cajas = [], moneda = '';
+  try { Object.assign(C, JSON.parse(localStorage.getItem('sr.ventanas'))); } catch (e) {}
+  var graba = function () { try { localStorage.setItem('sr.ventanas', JSON.stringify(C)); } catch (e) {} };
+  var principal = function () { return document.querySelector('.vela-ws-main'); };
+  // las ventanas leen el libro de Binance: los índices no tienen, y se enseña BTC avisando
+  function par() { var t = String(T.simbolo() || '').toUpperCase().replace(/^.*:/, '').replace(/\.P$/, ''); if (/GOLD|XAU|PAXG/.test(t)) return ['PAXGUSDT', 'PAXG (oro)']; if (/SP500|XYZ100|NAS|NDX|SPX|US30|DXY|SILVER|OIL/.test(t) || !t) return ['BTCUSDT', 'BTCUSDT · este mercado no tiene libro aquí']; t = t.replace(/-?USD[TC]?$/, '') + 'USDT'; return [t, t]; }
+  function mide() {
+    if (!D) return; var a = document.getElementById('app').getBoundingClientRect(), m = principal().getBoundingClientRect(), ab = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sro')) || 0, w = C.n ? Math.round(Math.max(280, Math.min(m.width - 320, m.width * C.w))) : 0;
+    D.hidden = !C.n; document.documentElement.style.setProperty('--srw', w + 'px'); if (!C.n) return;
+    D.style.left = m.right - a.left - w + 'px'; D.style.width = w + 'px'; D.style.top = m.top - a.top + 'px'; D.style.height = Math.max(0, m.height - ab) + 'px';
+    if (cajas.length === 2) { cajas[0].c.style.flexGrow = C.h; cajas[1].c.style.flexGrow = 1 - C.h; }
+  }
+  function asa(c, f, a) { var s = el('div', c), on = false; s.tabIndex = 0; s.setAttribute('role', 'separator'); s.setAttribute('aria-label', a); s.onpointerdown = function (e) { on = true; s.setPointerCapture(e.pointerId); D.classList.add('mueve'); e.preventDefault(); }; s.onpointermove = function (e) { if (on) { f(e); mide(); } }; s.onpointerup = s.onpointercancel = function () { on = false; D.classList.remove('mueve'); graba(); }; return s; }
+  function url(k) { return k === 'fp' ? './footprint.html?s=' + moneda + '&tf=5m' : './liquidez.html?pane=1&v=' + k + '&s=' + moneda + '&tf=5m'; }
+  function llena() {
+    moneda = par()[0]; cajas.forEach(function (c) { c.f.src = 'about:blank'; }); cajas = []; D.replaceChildren(); if (!C.n) return mide();
+    D.append(asa('ax', function (e) { var m = principal().getBoundingClientRect(); C.w = Math.max(.2, Math.min(.75, (m.right - e.clientX) / m.width)); }, 'Cambiar el ancho de las ventanas'));
+    for (var i = 0; i < C.n; i++) (function (i) {
+      var c = el('div', 'v'), h = el('div', 'c'), s = el('select'), t = el('span', 's', par()[1]), f = el('iframe'); s.setAttribute('aria-label', 'Qué se ve en la ventana ' + (i + 2)); Object.keys(VS).forEach(function (k) { var o = el('option', '', VS[k]); o.value = k; s.append(o); }); s.value = C.v[i];
+      s.onchange = function () { C.v[i] = s.value; graba(); f.src = url(s.value); f.title = VS[s.value]; }; f.title = VS[C.v[i]]; f.src = url(C.v[i]);
+      h.append(s, t, bot('⤢', function () { if (C.v[i] === 'fp') window.srAbrir(0); else window.srAbrir(1); }, '', 'Ver a pantalla completa'), bot('✕', function () { C.v = C.v.filter(function (x, j) { return j !== i; }).concat(C.v[i]); pon(C.n - 1); }, '', 'Quitar esta ventana'));
+      if (i) c.append(asa('ay', function (e) { var r = D.getBoundingClientRect(); C.h = Math.max(.18, Math.min(.82, (e.clientY - r.top) / r.height)); }, 'Cambiar el alto de las ventanas'));
+      c.append(h, f); D.append(c); cajas.push({ c: c, f: f, t: t });
+    })(i);
+    mide();
+  }
+  // la copia escondida del mapa sobra mientras haya ventanas: gasta lo mismo que una más
+  function sobra() { try { var q = window.srLQ; if (C.n && q && q.style.visibility === 'hidden') { q.remove(); window.srLQ = null; } } catch (e) {} }
+  function pon(n) { C.n = n; if (n === 2 && C.v[0] === C.v[1]) C.v[1] = C.v[0] === 'lib' ? 'liq' : 'lib'; graba(); sobra(); llena(); if (bV) bV.classList.toggle('on', n > 0); }
+  function sigueMoneda() { if (!C.n) return; var p = par(); if (p[0] === moneda) return; moneda = p[0]; cajas.forEach(function (c, i) { c.t.textContent = p[1]; try { if (C.v[i] !== 'fp' && c.f.contentWindow.srVe) return c.f.contentWindow.srVe(true, moneda); } catch (e) {} c.f.src = url(C.v[i]); }); }
+
+  /* ───── soportes y resistencias ───── */
+  var LV = '#1fc69b', RJ = '#ef5350', DO = '#f0b90b', AZ = '#6cb0ff', KZ = 'sr.zonas.ids', puesto = null, aviso;
+  var dib = function () { return W.chart.drawings; };
+  var ids = function (v) { if (v) { try { localStorage.setItem(KZ, JSON.stringify(v.slice(-300))); } catch (e) {} return v; } try { return JSON.parse(localStorage.getItem(KZ)) || []; } catch (e) { return []; } };
+  function anade(t, o) { var d = dib().add(t, o); if (d) ids(ids().concat(d.id)); return d; }
+  var fmt = function (p) { var d = p >= 1000 ? 1 : p >= 10 ? 2 : p >= 1 ? 4 : 6; return p.toLocaleString('es-ES', { minimumFractionDigits: d, maximumFractionDigits: d }); };
+  var tf = function () { var m = W.chart.market; return String((m && m.timeframe) || '15'); };
+  async function velas(t, n) { return T.velas(T.simbolo(), t || tf(), n || 1000); }
+  var atr = function (b, n) { var s = 0, i, k = Math.min(n || 100, b.length - 1); for (i = b.length - k; i < b.length; i++) s += Math.max(b[i].high - b[i].low, Math.abs(b[i].high - b[i - 1].close), Math.abs(b[i].low - b[i - 1].close)); return s / k; };
+  // giros (máximos y mínimos con 5 velas a cada lado) que caen en el mismo precio = una zona
+  function zonas(b) {
+    var A = atr(b), P = [], i, k, h, l; for (i = 5; i < b.length - 5; i++) { h = l = true; for (k = i - 5; k <= i + 5; k++) { if (k === i) continue; if (b[k].high > b[i].high) h = false; if (b[k].low < b[i].low) l = false; } if (h) P.push([b[i].high, i]); if (l) P.push([b[i].low, i]); }
+    P.sort(function (x, y) { return x[0] - y[0]; }); var Z = [], g = null; P.forEach(function (p) { if (g && p[0] - g.a <= A * .9) { g.b = p[0]; g.p.push(p); } else Z.push(g = { a: p[0], b: p[0], p: [p] }); });
+    return Z.map(function (z) { var u = z.p.map(function (p) { return p[1]; }), m = (z.a + z.b) / 2, min = A * .22, alto = Math.max(min, (z.b - z.a) / 2); return { lo: m - alto, hi: m + alto, m: m, n: u.length, i0: Math.min.apply(null, u), i1: Math.max.apply(null, u), f: u.length + 1.5 * Math.max.apply(null, u) / b.length, A: A }; });
+  }
+  function caja(z, b, sop) {
+    var ms = (b[1].time - b[0].time) * 1000, c = sop ? LV : RJ, u = b.length - 1;
+    anade('box', { paneId: 'price', anchors: [{ time: b[z.i0].time * 1000, price: z.hi }, { time: b[u].time * 1000 + ms * 5, price: z.lo }], style: { lineColor: c, lineWidth: 1, lineStyle: 'solid', fillColor: c + '2b' } });
+    return anade('text', { paneId: 'price', anchors: [{ time: b[Math.max(0, u - 78)].time * 1000, price: sop ? z.lo : z.hi + z.A * .75 }], text: { value: (sop ? 'Soporte' : 'Resistencia') + (z.n > 1 ? ' · ' + z.n + ' toques' : ''), size: 'small', hAlign: 'left', vAlign: 'top', color: sop ? '#8ff0dc' : '#ffb3b8' } });
+  }
+  function linea(p, t, c) { return anade('hline', { paneId: 'price', anchors: [{ time: Date.now(), price: p }], style: { lineColor: c, lineWidth: 1, lineStyle: 'dashed' }, text: { value: t + ' ' + fmt(p), size: 'small', place: 'end', hAlign: 'right', color: c } }); }
+  async function hacer(f) { try { var r = await f(); if (r) T.avisa(r); } catch (e) { T.avisa('No he podido leer las velas de este mercado. Prueba otra vez en unos segundos.'); } }
+  var cerca = function (Z, x) { return { ar: Z.filter(function (z) { return z.lo > x; }).sort(function (a, b) { return a.lo - b.lo; }), ab: Z.filter(function (z) { return z.hi < x; }).sort(function (a, b) { return b.hi - a.hi; }) }; };
+  async function fuertes() {
+    borra(true); var b = await velas(), x = b[b.length - 1].close, q = cerca(zonas(b).filter(function (z) { return z.n >= 2; }), x), el3 = function (l) { return l.slice(0, 8).sort(function (a, c) { return c.f - a.f; }).slice(0, 3); }, S = el3(q.ab), R = el3(q.ar);
+    S.forEach(function (z) { caja(z, b, true); }); R.forEach(function (z) { caja(z, b, false); }); return S.length + R.length ? 'He puesto ' + S.length + ' soportes y ' + R.length + ' resistencias' : 'No veo zonas con dos toques o más en esta temporalidad';
+  }
+  async function nadie() { var b = await velas(), x = b[b.length - 1].close, q = cerca(zonas(b).filter(function (z) { return z.n >= 2; }), x), s = q.ab[0], r = q.ar[0]; if (!s || !r) return 'Falta un soporte o una resistencia con dos toques para marcar la zona de nadie'; caja(s, b, true); caja(r, b, false); var ms = (b[1].time - b[0].time) * 1000; anade('box', { paneId: 'price', anchors: [{ time: b[Math.max(s.i1, r.i1)].time * 1000, price: r.lo }, { time: b[b.length - 1].time * 1000 + ms * 5, price: s.hi }], style: { lineColor: '#9aa6b4', lineWidth: 1, lineStyle: 'dashed', fillColor: '#9aa6b414' }, text: { value: 'Zona de nadie', size: 'small', hAlign: 'right', vAlign: 'middle', color: '#c3ccd6' } }); return 'Zona de nadie: entre ' + fmt(s.hi) + ' y ' + fmt(r.lo); }
+  async function previos() { var d = await velas('D', 3), w = await velas('W', 3), a = d[d.length - 2], s = w[w.length - 2]; linea(a.high, 'Máx. de ayer', DO); linea(a.low, 'Mín. de ayer', DO); linea(s.high, 'Máx. semana pasada', AZ); linea(s.low, 'Mín. semana pasada', AZ); return 'Puestos los máximos y mínimos de ayer y de la semana pasada'; }
+  async function fibo() { var b = (await velas()).slice(-300), A = atr(b), P = [], d = 0, e = b[0], ih = 0, il = 0, i; for (i = 1; i < b.length; i++) { if (b[i].high > b[ih].high) ih = i; if (b[i].low < b[il].low) il = i; if (d >= 0 && b[ih].high - b[i].low > 5 * A) { P.push([ih, b[ih].high]); d = -1; il = i; } else if (d <= 0 && b[i].high - b[il].low > 5 * A) { P.push([il, b[il].low]); d = 1; ih = i; } if (d > 0 && il < i && b[i].high >= b[ih].high) il = i; if (d < 0 && ih < i && b[i].low <= b[il].low) ih = i; } P.push(d > 0 ? [ih, b[ih].high] : [il, b[il].low]); var u = P.slice(-2); if (u.length < 2) return 'No veo un tramo claro para el Fibonacci'; anade('fibretracement', { paneId: 'price', anchors: u.map(function (p) { return { time: b[p[0]].time * 1000, price: p[1] }; }) }); return 'Fibonacci puesto en el último tramo'; }
+  function borra(calla) { var v = ids(); if (v.length) { try { dib().removeMany(v); } catch (e) { v.forEach(function (i) { try { dib().remove(i); } catch (x) {} }); } } ids([]); if (!calla) T.avisa(v.length ? 'Borrado lo que habías puesto con este menú' : 'No hay nada puesto con este menú'); }
+
+  function suelta() { if (puesto) { clearInterval(puesto.t); try { dib().setTool(null); } catch (e) {} } puesto = null; if (aviso) { aviso.remove(); aviso = null; } }
+  function pincha(sop) {
+    suelta(); var antes = {}; dib().all().forEach(function (d) { antes[d.id] = 1; }); aviso = el('div'); aviso.id = 'srp'; aviso.setAttribute('role', 'status'); aviso.append(el('span', '', 'Toca donde quieras ' + (sop ? 'el soporte' : 'la resistencia')), bot('Cancelar', suelta)); document.body.append(aviso); dib().setTool('hline');
+    puesto = { t: setInterval(function () { var n = dib().all().find(function (d) { return d.type === 'hline' && !antes[d.id]; }); if (!n || !n.anchors || !n.anchors[0]) return; var p = n.anchors[0].price; suelta(); setTimeout(function () { try { dib().select(null); } catch (e) {} setTimeout(function () { try { dib().remove(n.id); } catch (e) {} hacer(function () { return coloca(p, sop); }); }, 60); }, 250); }, 100) };
+  }
+  async function coloca(p, sop) { var b = await velas(), Z = zonas(b), A = atr(b), z = Z.filter(function (q) { return Math.max(q.lo - p, p - q.hi, 0) < A * 1.2; }).sort(function (a, c) { return c.n - a.n || Math.abs(a.m - p) - Math.abs(c.m - p); })[0]; if (!z) z = { lo: p - A * .22, hi: p + A * .22, m: p, n: 1, A: A, i0: Math.max(0, b.length - 80) }; caja(z, b, sop); }
+  function escucha() { addEventListener('keydown', function (e) { if (e.key === 'Escape') { if (puesto) suelta(); cierra(); } }); }
+
+  /* ───── menús ───── */
+  var M, de, bZ, bV;
+  function cierra() { if (M) { M.remove(); M = null; if (de && de.isConnected) de.setAttribute('aria-expanded', 'false'); } }
+  function menu(b, f) { var ya = M && de === b; cierra(); if (ya) return; de = b; M = el('div'); M.id = 'srm'; M.setAttribute('role', 'menu'); f(M); document.body.append(M); if (b) { b.setAttribute('aria-expanded', 'true'); var r = b.getBoundingClientRect(); M.style.left = r.right + 8 + 'px'; M.style.top = Math.max(8, Math.min(innerHeight - M.offsetHeight - 8, r.top)) + 'px'; } else { M.style.left = '50%'; M.style.transform = 'translateX(-50%)'; M.style.bottom = '70px'; } var q = M.querySelector('button'); if (q) q.focus({ preventScroll: true }); }
+  function op(t, s, i, f, sel) { var b = el('button'), d = el('span', '', t); b.type = 'button'; b.setAttribute('role', sel == null ? 'menuitem' : 'menuitemradio'); if (sel != null) b.setAttribute('aria-checked', sel); if (i[0] === '#') { var c = el('i'); c.style.background = i; b.append(c); } else b.insertAdjacentHTML('beforeend', icono(i)); if (s) d.append(el('small', '', s)); b.append(d); b.onclick = function () { cierra(); f(); }; return b; }
+  function menuZonas(b) { menu(b, function (m) { m.append(el('h6', '', 'Pinchar y poner'), op('Soporte', 'Toca cerca y se ajusta a los giros', LV, function () { pincha(true); }), op('Resistencia', 'Toca cerca y se ajusta a los giros', RJ, function () { pincha(false); }), el('h6', '', 'Poner solo'), op('Las más fuertes', '3 soportes y 3 resistencias', '<path d="M3 7h18M3 17h18M7 12h10"/>', function () { hacer(fuertes); }), op('Zona de nadie', 'El hueco donde toca esperar', '<rect x="4" y="7" width="16" height="10" rx="1" stroke-dasharray="3 3"/>', function () { hacer(nadie); }), op('Ayer y semana pasada', 'Máximos y mínimos', '<path d="M3 6h18M3 18h18" stroke-dasharray="4 3"/>', function () { hacer(previos); }), op('Fibonacci', 'Del último tramo grande', '<path d="M3 5h18M3 10h18M3 14h18M3 19h18"/>', function () { hacer(fibo); }), el('h6', '', ''), op('Borrar lo puesto aquí', 'Tus otros dibujos no se tocan', '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', function () { borra(); })); }); }
+  function menuVent(b) { menu(b, function (m) { m.append(el('h6', '', 'Ventanas en la pantalla'), op('Solo el gráfico', '', '<rect x="3" y="4" width="18" height="16" rx="1"/>', function () { pon(0); }, C.n === 0), op('Dos ventanas', 'Gráfico y otra al lado', '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M14 4v16"/>', function () { pon(1); }, C.n === 1), op('Tres ventanas', 'Gráfico y dos al lado', '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M14 4v16M14 12h7"/>', function () { pon(2); }, C.n === 2)); }); }
+  window.srZonas = function () { menuZonas(null); };
+  function botones() {
+    var t = document.querySelector('.vela-dtb'); if (!t || (bZ && t.contains(bZ))) return; var f = function (n, i, fn) { var b = bot('', function () { fn(b); }, 'srhb', n); b.innerHTML = icono(i); b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false'); return b; };
+    bZ = f('Soportes y resistencias', '<rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/><path d="M5 14l4-3 4 2 6-4"/>', menuZonas); var r = t.firstElementChild; r ? r.after(bZ) : t.append(bZ);
+    if (ANCHO) { bV = f('Ventanas', '<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M14 4v16M14 12h7"/>', menuVent); bV.classList.toggle('on', C.n > 0); bZ.after(bV); }
+  }
+  var it = setInterval(function () {
+    if (!window.srTrade || !window.srTrade.velas || !window.__ws || document.getElementById('oc-splash') || !principal()) return; clearInterval(it); T = window.srTrade; W = window.__ws;
+    document.head.append(el('style', '', css)); botones(); setInterval(botones, 1500); escucha(); addEventListener('pointerdown', function (e) { if (M && !M.contains(e.target) && !(de && de.contains(e.target))) cierra(); }, true);
+    if (!ANCHO) return; D = el('section'); D.id = 'srv'; D.hidden = true; D.setAttribute('aria-label', 'Ventanas'); document.getElementById('app').append(D); setTimeout(llena, 1200); mide(); if (window.ResizeObserver) new ResizeObserver(mide).observe(principal()); addEventListener('resize', mide); setInterval(function () { mide(); sigueMoneda(); }, 700); setInterval(sobra, 4000);
+  }, 250);
+})();
