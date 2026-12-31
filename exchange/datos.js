@@ -8,7 +8,7 @@ export const nombre = b => NOM[b] || b;
 const j = async (u, n = 2) => { for (let i = 0; ; i++) try { const c = new AbortController(), k = setTimeout(() => c.abort(), 15000); const r = await fetch(u, { signal: c.signal }); clearTimeout(k); if (!r.ok) throw Error(r.status); return await r.json(); } catch (e) { if (i >= n) throw e; await new Promise(r => setTimeout(r, 800 * (i + 1))); } };
 export { j as json };
 const oy = {}; export const oye = (e, f) => (oy[e] ||= []).push(f); const da = (e, ...a) => (oy[e] || []).forEach(f => f(...a));
-const cat = x => { const u = x.underlyingType, b = x.baseAsset; if (/EQUITY/.test(u)) return 'Acciones'; if (u === 'COMMODITY') return 'Materias primas'; if (u === 'FX') return 'Divisas'; if (u === 'INDEX') return x.contractType === 'TRADIFI_PERPETUAL' ? 'Índices' : 'Cripto'; return ['QQQ', 'SPY'].includes(b) ? 'Índices' : 'Cripto'; };
+const cat = x => { const u = x.underlyingType, b = x.baseAsset; if (['QQQ', 'SPY', 'IWM', 'DIA', 'EWY', 'EWJ', 'SOXX', 'SMH', 'TQQQ', 'SQQQ', 'XYZ100', 'KORU', 'SOXL'].includes(b)) return 'Índices'; if (/EQUITY/.test(u)) return 'Acciones'; if (u === 'COMMODITY') return 'Materias primas'; if (u === 'FX') return 'Divisas'; if (u === 'INDEX') return x.contractType === 'TRADIFI_PERPETUAL' ? 'Índices' : 'Cripto'; return ['QQQ', 'SPY'].includes(b) ? 'Índices' : 'Cripto'; };
 
 export async function carga() {
   const [ei, tk, pr, fi] = await Promise.all([j(FA + '/fapi/v1/exchangeInfo'), j(FA + '/fapi/v1/ticker/24hr'), j(FA + '/fapi/v1/premiumIndex'), j(FA + '/fapi/v1/fundingInfo').catch(() => [])]);
