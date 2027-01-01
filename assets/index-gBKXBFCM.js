@@ -5086,8 +5086,8 @@ if barstate.islast and showP
     else
         fila(2, "Ahora", den != "" ? "Dentro de zona" : hoy ? est : "Entre zonas", den != "" ? AM : hoy ? (estD > 0 ? UP : DN) : color.white)
     fila(gOn ? 6 : 3, "Más hueco", na(ar) and na(ab) ? "—" : na(ar) ? "Arriba" : na(ab) ? "Abajo" : ar > ab * 1.2 ? "Arriba x" + str.tostring(ar / math.max(ab, 0.01), "0.0") : ab > ar * 1.2 ? "Abajo x" + str.tostring(ab / math.max(ar, 0.01), "0.0") : "Parecido", color.white)
-`},{key:`sr-limpio`,name:`SR Limpio · zonas con % y LONG/SHORT`,description:`Las zonas de 4h, diario y semanal dibujadas con pocas líneas: las 2 más cercanas por arriba y por abajo, con su precio y a qué % están. Deja la línea de cada zona rota y una tabla con los siguientes objetivos para alargar. Marca LONG o SHORT cuando una vela cierra al otro lado de la zona. Es un aviso, no una entrada: probado con BTC de 2018 a 2026, acierta cerca de la mitad de las veces y con comisiones pierde.`,category:`Multi-timeframe`,language:`pine`,source:`//@version=6
-// SR Limpio v1.2
+`},{key:`sr-limpio`,name:`SR Limpio · zonas con % y LONG/SHORT`,description:`Las zonas de 4h, diario y semanal con pocas líneas, su precio y a qué % están, y una tabla de objetivos. Marca LONG o SHORT al romper con velas de 15m, también en 1m y 5m: en color los fuertes (volumen y a favor del diario) y apagados los flojos. En los fuertes sigue el retesteo y dibuja por dónde iría el stop. Es un aviso, no una entrada: probado con BTC de 2018 a 2026, los fuertes pierden menos, pero tampoco ganan solos después de comisiones.`,category:`Multi-timeframe`,language:`pine`,source:`//@version=6
+// SR Limpio v1.3
 // Las zonas grandes de SR Soportes y Resistencias (4h + diario + semanal, las mismas en cualquier gráfico), dibujadas con pocas líneas.
 // Cada línea dice a qué % está el precio. Cuando una vela cierra al otro lado de la zona, marca LONG o SHORT.
 // LONG y SHORT avisan de una rotura. No son una orden de entrada: medido con BTC 2018-2026, la rotura por sí sola no gana.
@@ -5099,7 +5099,9 @@ nLad = input.int(2, "Líneas por lado", minval = 1, maxval = 5, group = g1, tool
 minF = input.int(4, "Fuerza mínima", minval = 1, maxval = 20, group = g1, tooltip = "Súbela para quedarte solo con las zonas más tocadas.")
 anc  = input.float(0.3, "Ancho de la zona (x ATR de 4h)", minval = 0.1, maxval = 2, step = 0.1, group = g1)
 g2 = "2 · LONG y SHORT"
-tipo = input.string("Al romper la zona", "Cuándo avisar", options = ["Al romper la zona", "Al romper y volver a tocarla", "No avisar"], group = g2, tooltip = "Al romper: la vela cierra al otro lado de la zona. Romper y volver: además el precio vuelve a la zona y luego supera el extremo de la rotura. Avisa más tarde y menos veces.")
+deTF = input.string("Velas de 15m", "Roturas con", options = ["Velas de 15m", "Velas de este gráfico"], group = g2, tooltip = "Con velas de 15m, en los gráficos de 1m, 3m y 5m salen las roturas de 15m, que fallan algo menos. En 15m o más se usan siempre las velas del gráfico.")
+cual = input.string("Todos, los flojos apagados", "Qué avisos", options = ["Todos, los flojos apagados", "Solo los fuertes", "Ninguno"], group = g2, tooltip = "Fuerte: la vela que rompe tiene 1,5 veces el volumen normal y va a favor del diario (media de 50 días). Medido con BTC 2018-2026: los fuertes pierden menos que los flojos, pero tampoco ganan por sí solos después de comisiones.")
+verE = input.bool(true, "Seguir el retesteo y el stop", group = g2, tooltip = "Solo en los avisos fuertes. Marca cuándo el precio vuelve a la zona y gira, y dibuja por dónde iría el stop: detrás de la zona, a la entrada cuando gana lo arriesgado y luego detrás del precio. Al salir pone el resultado en R, sin comisiones.")
 g4 = "3 · Objetivos para alargar"
 nObj = input.int(5, "Objetivos por lado", minval = 0, maxval = 10, group = g4, tooltip = "Las siguientes zonas por arriba y por abajo, de la más cercana a la más lejana. Con 0 no salen.")
 verT = input.bool(true, "Tabla de objetivos", group = g4, tooltip = "En blanco las zonas fuertes y en gris las flojas, donde el precio giró menos veces.")
@@ -5169,7 +5171,7 @@ carga(string s, int w) =>
                 pt.push(int(str.tonumber(q.get(1))))
     0
 string todo = (use1 and secs <= 3600 ? nz(t1, "") : "") + "#" + (use4 and secs <= 14400 ? nz(t4, "") : "") + "#" + (secs <= 86400 ? nz(tD, "") : "") + "#" + (useS or secs > 86400 ? nz(tS, "") : "")
-if bar_index > last_bar_index - 300 and todo != prev and not na(aB)
+if bar_index > last_bar_index - (secs < 900 ? 1500 : 300) and todo != prev and not na(aB)
     prev := todo
     pr.clear()
     pw.clear()
@@ -5237,23 +5239,53 @@ if bar_index > last_bar_index - 300 and todo != prev and not na(aB)
                 if math.abs(pr.get(ix.get(j)) - md) < 3 * r
                     fu.set(j, 0)
 
+// ───── Velas con las que se miran las roturas (15m dentro de 1m, 3m y 5m) ─────
+int blk = (secs < 900 and deTF == "Velas de 15m" ? 900 : secs) * 1000
+bool fin = conf and int((time + secs * 1000) / blk) != int(time / blk)
+var float bH = na
+var float bL = na
+var float bV = 0.0
+var float sA = na
+var float vM = na
+var bool gordo = false
+var array<float> bC = array.new<float>()
+var array<float> bW = array.new<float>()
+if conf
+    bH := na(bH) ? high : math.max(bH, high)
+    bL := na(bL) ? low : math.min(bL, low)
+    bV += nz(volume)
+if fin
+    float c1 = bC.size() > 0 ? bC.get(0) : open
+    float tr = math.max(bH, c1) - math.min(bL, c1)
+    sA := na(sA) ? tr : (sA * 13 + tr) / 14
+    vM := bW.size() > 0 ? bW.avg() : na
+    gordo := bV > 1.5 * vM
+    bC.unshift(close)
+    bW.unshift(bV)
+    if bC.size() > 300
+        bC.pop()
+    if bW.size() > 20
+        bW.pop()
+    bH := na
+    bL := na
+    bV := 0.0
+float difD = request.security(syminfo.tickerid, tfOk("D"), (close - ta.ema(close, 50))[1], calc_bars_count = 400)
+
 // ───── LONG y SHORT al romper, solo con la vela cerrada ─────
 fmt(float v) => close >= 1000 ? str.tostring(math.round(v)) : str.tostring(v, format.mintick)
 pct(float v) => (v >= close ? "+" : "") + str.tostring((v / close - 1) * 100, "0.00") + "%"
-float mg = 0.2 * at
+float mg = 0.2 * sA
 // De qué lado venía el precio antes de entrar en la zona: 1 arriba, -1 abajo
 venia(Zona z) =>
     int r = 0
-    for k = 1 to 300
-        float c = nz(close[k])
-        if c == 0
-            break
-        if c > z.top
-            r := 1
-            break
-        if c < z.bot
-            r := -1
-            break
+    if bC.size() > 1
+        for k = 1 to bC.size() - 1
+            if bC.get(k) > z.top
+                r := 1
+                break
+            if bC.get(k) < z.bot
+                r := -1
+                break
     r
 var array<float> uM = array.new<float>()
 var array<int> uT = array.new<int>()
@@ -5266,8 +5298,8 @@ var array<int> rB = array.new<int>()
 if rL.size() > 0
     for i = rL.size() - 1 to 0
         rL.get(i).set_x2(bar_index)
-        bool falla = conf and (rD.get(i) > 0 ? close < rF.get(i) : close > rF.get(i))
-        if falla or bar_index - rB.get(i) >= 60
+        bool falla = fin and (rD.get(i) > 0 ? close < rF.get(i) : close > rF.get(i))
+        if falla or bar_index - rB.get(i) >= 60 * blk / (secs * 1000)
             rL.remove(i)
             rF.remove(i)
             rD.remove(i)
@@ -5280,11 +5312,13 @@ libre(float v, int d) =>
             int dt = time - uT.get(i)
             bool igual = math.abs(uM.get(i) - v) < 0.5 * aB
             // Tampoco dos seguidos en el mismo sentido en menos de 10 velas
-            if uD.get(i) == d and (igual and dt < 14400000 or dt < 10 * secs * 1000)
+            if uD.get(i) == d and (igual and dt < 14400000 or dt < 10 * blk)
                 r := false
     r
-aviso(int d, Zona z, string q) =>
-    if libre(z.mid, d)
+aviso(int d, Zona z, string q, bool fu) =>
+    bool hecho = false
+    if libre(z.mid, d) and (fu or cual != "Solo los fuertes")
+        hecho := true
         uM.push(z.mid)
         uT.push(time)
         uD.push(d)
@@ -5293,54 +5327,73 @@ aviso(int d, Zona z, string q) =>
             uT.shift()
             uD.shift()
         string t = d > 0 ? "LONG" : "SHORT"
-        label.new(bar_index, d > 0 ? low : high, t, style = d > 0 ? label.style_label_up : label.style_label_down, color = d > 0 ? UP : DN, textcolor = color.white, size = size.small, tooltip = q + " " + fmt(z.bot) + " - " + fmt(z.top) + ". La rotura falla si cierra " + (d > 0 ? "por debajo de " + fmt(z.bot) : "por encima de " + fmt(z.top)) + ".")
+        label.new(bar_index, d > 0 ? low : high, t, style = d > 0 ? label.style_label_up : label.style_label_down, color = color.new(d > 0 ? UP : DN, fu ? 0 : 70), textcolor = color.new(color.white, fu ? 0 : 40), size = size.small, tooltip = (fu ? "FUERTE: con volumen y a favor del diario. " : "Flojo: le falta volumen o va contra el diario. ") + q + " " + fmt(z.bot) + " - " + fmt(z.top) + ". La rotura falla si cierra " + (d > 0 ? "por debajo de " + fmt(z.bot) : "por encima de " + fmt(z.top)) + ".")
         if verR
             color c = d > 0 ? UP : DN
             int x0 = math.max(0, bar_index - 20)
-            rL.push(line.new(x0, z.mid, bar_index, z.mid, color = color.new(c, 15), style = line.style_solid, width = 2))
+            rL.push(line.new(x0, z.mid, bar_index, z.mid, color = color.new(c, fu ? 15 : 65), style = line.style_solid, width = 2))
             rF.push(d > 0 ? z.bot : z.top)
             rD.push(d)
             rB.push(bar_index)
-            label.new(x0, z.mid, fmt(z.mid), style = label.style_label_lower_left, color = color.new(c, 100), textcolor = c, size = size.small, tooltip = "Zona rota: " + fmt(z.bot) + " - " + fmt(z.top))
-        alert(t + " " + syminfo.ticker + " a " + str.tostring(close, format.mintick) + " · " + q + " " + fmt(z.mid) + " · falla si cierra " + (d > 0 ? "por debajo de " + fmt(z.bot) : "por encima de " + fmt(z.top)), alert.freq_once_per_bar_close)
-    0
-var int ps = 0
-var int pd = 0
-var Zona pz = na
-var float px = na
-var int p0 = 0
-if conf and zs.size() > 0 and tipo != "No avisar"
-    Zona rz = na
-    int rd = 0
-    for z in zs
-        int d = close > z.top + mg and close[1] <= z.top + mg ? 1 : close < z.bot - mg and close[1] >= z.bot - mg ? -1 : 0
-        if d != 0
-            if close[1] > z.top or close[1] < z.bot ? (close[1] > z.top ? 1 : -1) == -d or venia(z) == -d : venia(z) == -d
-                rz := z
-                rd := d
-                break
-    if tipo == "Al romper la zona"
-        if rd != 0
-            aviso(rd, rz, "rompe la zona")
+            label.new(x0, z.mid, fmt(z.mid), style = label.style_label_lower_left, color = color.new(c, 100), textcolor = color.new(c, fu ? 0 : 50), size = size.small, tooltip = "Zona rota: " + fmt(z.bot) + " - " + fmt(z.top))
+        alert(t + (fu ? " FUERTE " : " flojo ") + syminfo.ticker + " a " + str.tostring(close, format.mintick) + " · " + q + " " + fmt(z.mid) + " · falla si cierra " + (d > 0 ? "por debajo de " + fmt(z.bot) : "por encima de " + fmt(z.top)), alert.freq_once_per_bar_close)
+    hecho
+// Seguimiento del último aviso fuerte: 1 espera el retesteo, 2 ha tocado la zona, 3 dentro
+var int es3 = 0
+var int fd = 0
+var Zona fz = na
+var float fa = na
+var int ft = 0
+var float ent = na
+var float sl = na
+var float rg = na
+var float mej = na
+if conf and es3 == 3
+    if fd > 0 ? low <= sl : high >= sl
+        float res = (sl - ent) * fd / rg
+        label.new(bar_index, sl, (res > 0 ? "+" : "") + str.tostring(res, "0.0") + "R", style = fd > 0 ? label.style_label_upper_left : label.style_label_lower_left, color = color.new(AM, 100), textcolor = AM, size = size.small, tooltip = "Aquí habría saltado el stop. Resultado en veces lo arriesgado, sin comisiones.")
+        alert("STOP " + syminfo.ticker + " en " + str.tostring(sl, format.mintick) + " · " + str.tostring(res, "0.0") + "R", alert.freq_once_per_bar_close)
+        es3 := 0
     else
-        if ps > 0
-            if bar_index - p0 > 60 or (pd > 0 ? close < pz.bot : close > pz.top)
-                ps := 0
-            else
-                if ps == 1
-                    if pd > 0 ? low <= pz.top + mg : high >= pz.bot - mg
-                        ps := 2
-                    else
-                        px := pd > 0 ? math.max(px, high) : math.min(px, low)
-                if ps == 2 and (close - px) * pd > 0
-                    aviso(pd, pz, "rompe y respeta la zona")
-                    ps := 0
-        if rd != 0
-            ps := 1
-            pd := rd
-            pz := rz
-            px := rd > 0 ? high : low
-            p0 := bar_index
+        mej := fd > 0 ? math.max(mej, high) : math.min(mej, low)
+        float an = sl
+        if (mej - ent) * fd >= rg
+            sl := fd > 0 ? math.max(sl, ent) : math.min(sl, ent)
+        sl := fd > 0 ? math.max(sl, mej - 3 * fa) : math.min(sl, mej + 3 * fa)
+        if (an - ent) * fd < 0 and (sl - ent) * fd >= 0
+            alert("SUBE EL STOP a la entrada " + syminfo.ticker + " " + str.tostring(ent, format.mintick), alert.freq_once_per_bar_close)
+if conf and (es3 == 1 or es3 == 2)
+    float bo = fd > 0 ? fz.top : fz.bot
+    if time - ft > 60 * blk or fin and (fd > 0 ? close < fz.bot : close > fz.top)
+        es3 := 0
+    else
+        if es3 == 1 and (fd > 0 ? low <= bo + 0.1 * fa : high >= bo - 0.1 * fa)
+            es3 := 2
+        else if es3 == 2 and (fd > 0 ? close > bo + 0.1 * fa and close > math.max(high[1], high[2], high[3]) : close < bo - 0.1 * fa and close < math.min(low[1], low[2], low[3]))
+            es3 := 3
+            ent := close
+            sl := fd > 0 ? fz.bot - 0.1 * fa : fz.top + 0.1 * fa
+            rg := math.max((ent - sl) * fd, 0.001 * ent)
+            sl := ent - fd * rg
+            mej := close
+            label.new(bar_index, fd > 0 ? low : high, "Retesteo", style = fd > 0 ? label.style_label_up : label.style_label_down, color = color.new(AM, 10), textcolor = color.black, size = size.small, tooltip = "Ha vuelto a la zona rota y ha girado. Precio " + fmt(ent) + ", stop " + fmt(sl) + ": arriesga " + str.tostring(rg / ent * 100, "0.00") + "%.")
+            alert("RETESTEO " + (fd > 0 ? "LONG " : "SHORT ") + syminfo.ticker + " a " + str.tostring(ent, format.mintick) + " · stop " + str.tostring(sl, format.mintick), alert.freq_once_per_bar_close)
+if fin and zs.size() > 0 and bC.size() > 1 and cual != "Ninguno"
+    float c0 = bC.get(0)
+    float c1 = bC.get(1)
+    for z in zs
+        int d = c0 > z.top + mg and c1 <= z.top + mg ? 1 : c0 < z.bot - mg and c1 >= z.bot - mg ? -1 : 0
+        if d != 0
+            if venia(z) == -d
+                bool fu = gordo and nz(difD) * d > 0
+                if aviso(d, z, "rompe la zona", fu) and fu and verE and es3 != 3
+                    es3 := 1
+                    fd := d
+                    fz := z
+                    fa := sA
+                    ft := time
+                break
+plot(es3 == 3 ? sl : na, "Stop", color = AM, linewidth = 2, style = plot.style_linebr)
 
 // ───── Dibujo: pocas líneas ─────
 var array<line> ln = array.new<line>()
@@ -5376,6 +5429,8 @@ if barstate.islast
     while bx.size() > 0
         box.delete(bx.pop())
     array<float> ya = array.new<float>()
+    if es3 == 3
+        tx.push(label.new(bar_index + 1, sl, "Stop " + fmt(sl), style = label.style_label_left, color = color.new(AM, 100), textcolor = AM, size = size.small))
     if zs.size() > 0
         for z in zs
             if close <= z.top and close >= z.bot
@@ -5415,7 +5470,168 @@ if barstate.islast
                         meta(e, d > 0 ? DN : UP)
                     if verT
                         table.cell(tb, d > 0 ? 1 : 2, k, fmt(e.mid) + "  " + pct(e.mid), text_color = e.f >= minF ? color.white : color.gray, text_size = size.small)
-                    lim := e.mid`},{key:`sr-niveles`,name:`SR Niveles · Rotura y retesteo`,description:`Ayuda para leer el mercado con el método de los directos: niveles macro de 4 horas con toques, rotura con cierre de vela, retesteo, fuera si vuelve y siguiente nivel. Avisa de qué vigilar, con horario de Nueva York, liquidez estimada y corte por ROE. Para 1m o 3m. No es una señal automática: probado en 6 meses, entrar siempre pierde las comisiones.`,category:`Señales`,language:`pine`,source:`//@version=6
+                    lim := e.mid`},{key:`srv2-dynamic`,name:`Support Resistance Dynamic v2 (LonesomeTheBlue)`,description:`Soportes y resistencias con los giros del gráfico que tengas abierto: hasta 5 líneas con su precio y su %. Es el indicador de LonesomeTheBlue (licencia MPL 2.0) pasado a Pine v6. Las líneas cambian con la temporalidad y no marca LONG ni SHORT.`,category:`Multi-timeframe`,language:`pine`,source:`// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © LonesomeTheBlue
+// Pasado de Pine v5 a v6. El cálculo es el mismo que el original; solo cambia lo que v6 obliga a escribir de otra forma.
+// En el terminal las etiquetas salen 14 velas antes del final, no 20 después, para que se vean sin mover el gráfico.
+
+//@version=6
+indicator('Support Resistance - Dynamic v2', 'SRv2', overlay = true)
+prd = input.int(defval = 10, title = 'Pivot Period', minval = 4, maxval = 30, group = 'Setup')
+ppsrc = input.string(defval = 'High/Low', title = 'Source', options = ['High/Low', 'Close/Open'], group = 'Setup')
+maxnumpp = input.int(defval = 20, title = ' Maximum Number of Pivot', minval = 5, maxval = 100, group = 'Setup')
+ChannelW = input.int(defval = 10, title = 'Maximum Channel Width %', minval = 1, group = 'Setup')
+maxnumsr = input.int(defval = 5, title = ' Maximum Number of S/R', minval = 1, maxval = 10, group = 'Setup')
+min_strength = input.int(defval = 2, title = ' Minimum Strength', minval = 1, maxval = 10, group = 'Setup')
+labelloc = input.int(defval = -14, title = 'Label Location', group = 'Colors', tooltip = 'Positive numbers reference future bars, negative numbers reference histical bars')
+linestyle = input.string(defval = 'Dashed', title = 'Line Style', options = ['Solid', 'Dotted', 'Dashed'], group = 'Colors')
+linewidth = input.int(defval = 2, title = 'Line Width', minval = 1, maxval = 4, group = 'Colors')
+resistancecolor = input.color(defval = color.red, title = 'Resistance Color', group = 'Colors')
+supportcolor = input.color(defval = color.lime, title = 'Support Color', group = 'Colors')
+showpp = input.bool(false, title = 'Show Point Points')
+
+float src1 = ppsrc == 'High/Low' ? high : math.max(close, open)
+float src2 = ppsrc == 'High/Low' ? low : math.min(close, open)
+float ph = ta.pivothigh(src1, prd, prd)
+float pl = ta.pivotlow(src2, prd, prd)
+bool isPh = not na(ph)
+bool isPl = not na(pl)
+
+plotshape(isPh and showpp, text = 'H', style = shape.labeldown, color = color(na), textcolor = color.red, location = location.abovebar, offset = -prd)
+plotshape(isPl and showpp, text = 'L', style = shape.labelup, color = color(na), textcolor = color.lime, location = location.belowbar, offset = -prd)
+
+Lstyle = linestyle == 'Dashed' ? line.style_dashed : linestyle == 'Solid' ? line.style_solid : line.style_dotted
+
+//calculate maximum S/R channel zone width
+float prdhighest = ta.highest(300)
+float prdlowest = ta.lowest(300)
+float cwidth = (prdhighest - prdlowest) * ChannelW / 100
+
+var array<float> pivotvals = array.new<float>(0)
+
+if isPh or isPl
+    array.unshift(pivotvals, isPh ? ph : pl)
+    if array.size(pivotvals) > maxnumpp // limit the array size
+        array.pop(pivotvals)
+
+get_sr_vals(int ind) =>
+    float lo = array.get(pivotvals, ind)
+    float hi = lo
+    int numpp = 0
+    for y = 0 to array.size(pivotvals) - 1
+        float cpp = array.get(pivotvals, y)
+        float wdth = cpp <= lo ? hi - cpp : cpp - lo
+        if wdth <= cwidth // fits the max channel width?
+            if cpp <= hi
+                lo := math.min(lo, cpp)
+            else
+                hi := math.max(hi, cpp)
+            numpp += 1
+    [hi, lo, numpp]
+
+var array<float> sr_up_level = array.new<float>(0)
+var array<float> sr_dn_level = array.new<float>(0)
+array<float> sr_strength = array.new<float>(0)
+
+find_loc(float strength) =>
+    int ret = array.size(sr_strength)
+    if ret > 0
+        for i = array.size(sr_strength) - 1 to 0
+            if strength <= array.get(sr_strength, i)
+                break
+            ret := i
+    ret
+
+check_sr(float hi, float lo, float strength) =>
+    bool ret = true
+    if array.size(sr_up_level) > 0
+        for i = 0 to array.size(sr_up_level) - 1
+            //included?
+            float up = array.get(sr_up_level, i)
+            float dn = array.get(sr_dn_level, i)
+            if up >= lo and up <= hi or dn >= lo and dn <= hi
+                if strength >= array.get(sr_strength, i)
+                    array.remove(sr_strength, i)
+                    array.remove(sr_up_level, i)
+                    array.remove(sr_dn_level, i)
+                else
+                    ret := false
+                break
+    ret
+
+var array<line> sr_lines = array.new<line>(11, na)
+var array<label> sr_labels = array.new<label>(11, na)
+
+for x = 1 to 10
+    label lb = array.get(sr_labels, x)
+    if not na(lb)
+        float y = label.get_y(lb)
+        float rate = 100 * (y - close) / close
+        label.set_text(lb, str.tostring(y) + '(' + str.tostring(rate, '#.##') + '%)')
+        label.set_x(lb, bar_index + labelloc)
+        label.set_color(lb, y >= close ? color.red : color.lime)
+        label.set_textcolor(lb, y >= close ? color.white : color.black)
+        label.set_style(lb, y >= close ? label.style_label_down : label.style_label_up)
+        line.set_color(array.get(sr_lines, x), y >= close ? resistancecolor : supportcolor)
+
+if isPh or isPl
+    //because of new calculation, remove old S/R levels
+    array.clear(sr_up_level)
+    array.clear(sr_dn_level)
+    array.clear(sr_strength)
+    //find S/R zones
+    for x = 0 to array.size(pivotvals) - 1
+        [hi, lo, strength] = get_sr_vals(x)
+        if check_sr(hi, lo, strength)
+            int loc = find_loc(strength)
+            // if strength is in first maxnumsr sr then insert it to the arrays
+            if loc < maxnumsr and strength >= min_strength
+                array.insert(sr_strength, loc, strength)
+                array.insert(sr_up_level, loc, hi)
+                array.insert(sr_dn_level, loc, lo)
+                // keep size of the arrays = maxnumsr
+                if array.size(sr_strength) > maxnumsr
+                    array.pop(sr_strength)
+                    array.pop(sr_up_level)
+                    array.pop(sr_dn_level)
+
+    for x = 1 to 10
+        line.delete(array.get(sr_lines, x))
+        label.delete(array.get(sr_labels, x))
+        array.set(sr_lines, x, na)
+        array.set(sr_labels, x, na)
+
+    if array.size(sr_up_level) > 0
+        for x = 0 to array.size(sr_up_level) - 1
+            float mid = math.round_to_mintick((array.get(sr_up_level, x) + array.get(sr_dn_level, x)) / 2)
+            float rate = 100 * (mid - close) / close
+            array.set(sr_labels, x + 1, label.new(x = bar_index + labelloc, y = mid, text = str.tostring(mid) + '(' + str.tostring(rate, '#.##') + '%)', color = mid >= close ? color.red : color.lime, textcolor = mid >= close ? color.white : color.black, style = mid >= close ? label.style_label_down : label.style_label_up))
+            array.set(sr_lines, x + 1, line.new(x1 = bar_index, y1 = mid, x2 = bar_index - 1, y2 = mid, extend = extend.both, color = mid >= close ? resistancecolor : supportcolor, style = Lstyle, width = linewidth))
+
+float close1 = close[1]
+f_crossed_over() =>
+    bool ret = false
+    if array.size(sr_up_level) > 0
+        for x = 0 to array.size(sr_up_level) - 1
+            float mid = math.round_to_mintick((array.get(sr_up_level, x) + array.get(sr_dn_level, x)) / 2)
+            if close1 <= mid and close > mid
+                ret := true
+    ret
+
+f_crossed_under() =>
+    bool ret = false
+    if array.size(sr_up_level) > 0
+        for x = 0 to array.size(sr_up_level) - 1
+            float mid = math.round_to_mintick((array.get(sr_up_level, x) + array.get(sr_dn_level, x)) / 2)
+            if close1 >= mid and close < mid
+                ret := true
+    ret
+
+bool crossed_over = f_crossed_over()
+bool crossed_under = f_crossed_under()
+alertcondition(crossed_over, title = 'Resistance Broken', message = 'Resistance Broken')
+alertcondition(crossed_under, title = 'Support Broken', message = 'Support Broken')
+alertcondition(crossed_over or crossed_under, title = 'Support or Resistance Broken', message = 'Support or Resistance Broken')`},{key:`sr-niveles`,name:`SR Niveles · Rotura y retesteo`,description:`Ayuda para leer el mercado con el método de los directos: niveles macro de 4 horas con toques, rotura con cierre de vela, retesteo, fuera si vuelve y siguiente nivel. Avisa de qué vigilar, con horario de Nueva York, liquidez estimada y corte por ROE. Para 1m o 3m. No es una señal automática: probado en 6 meses, entrar siempre pierde las comisiones.`,category:`Señales`,language:`pine`,source:`//@version=6
 // SR Niveles · Rotura y retesteo v2.0 · niveles macro
 // Método por pasos: nivel con toques -> rotura con cierre -> retesteo -> fuera si vuelve -> siguiente nivel.
 // La liquidez es una ESTIMACIÓN por volumen y apalancamiento, no liquidaciones reales.
