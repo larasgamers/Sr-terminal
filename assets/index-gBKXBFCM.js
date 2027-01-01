@@ -5086,12 +5086,12 @@ if barstate.islast and showP
     else
         fila(2, "Ahora", den != "" ? "Dentro de zona" : hoy ? est : "Entre zonas", den != "" ? AM : hoy ? (estD > 0 ? UP : DN) : color.white)
     fila(gOn ? 6 : 3, "Más hueco", na(ar) and na(ab) ? "—" : na(ar) ? "Arriba" : na(ab) ? "Abajo" : ar > ab * 1.2 ? "Arriba x" + str.tostring(ar / math.max(ab, 0.01), "0.0") : ab > ar * 1.2 ? "Abajo x" + str.tostring(ab / math.max(ar, 0.01), "0.0") : "Parecido", color.white)
-`},{key:`sr-limpio`,name:`SR Limpio · zonas con % y LONG/SHORT`,description:`Las zonas de 4h, diario y semanal dibujadas con pocas líneas: las 2 más cercanas por arriba y por abajo, con su precio y a qué % están. Marca LONG o SHORT cuando una vela cierra al otro lado de la zona. Es un aviso, no una entrada: probado con BTC de 2018 a 2026, acierta cerca de la mitad de las veces y con comisiones pierde.`,category:`Multi-timeframe`,language:`pine`,source:`//@version=6
-// SR Limpio v1.0
+`},{key:`sr-limpio`,name:`SR Limpio · zonas con % y LONG/SHORT`,description:`Las zonas de 4h, diario y semanal dibujadas con pocas líneas: las 2 más cercanas por arriba y por abajo, con su precio y a qué % están. Deja la línea de cada zona rota y una tabla con los siguientes objetivos para alargar. Marca LONG o SHORT cuando una vela cierra al otro lado de la zona. Es un aviso, no una entrada: probado con BTC de 2018 a 2026, acierta cerca de la mitad de las veces y con comisiones pierde.`,category:`Multi-timeframe`,language:`pine`,source:`//@version=6
+// SR Limpio v1.2
 // Las zonas grandes de SR Soportes y Resistencias (4h + diario + semanal, las mismas en cualquier gráfico), dibujadas con pocas líneas.
 // Cada línea dice a qué % está el precio. Cuando una vela cierra al otro lado de la zona, marca LONG o SHORT.
 // LONG y SHORT avisan de una rotura. No son una orden de entrada: medido con BTC 2018-2026, la rotura por sí sola no gana.
-indicator("SR Limpio", "SR Limpio", overlay = true, max_labels_count = 120, max_lines_count = 30, max_boxes_count = 20, max_bars_back = 500)
+indicator("SR Limpio", "SR Limpio", overlay = true, max_labels_count = 200, max_lines_count = 80, max_boxes_count = 20, max_bars_back = 500)
 
 g1 = "1 · Zonas"
 modo = input.string("4h + 1D + 1S", "Zonas de", options = ["1h + 4h + 1D", "4h + 1D + 1S", "1D + 1S"], group = g1, tooltip = "Son las mismas zonas aunque cambies el gráfico de 1m a 4h.")
@@ -5100,8 +5100,14 @@ minF = input.int(4, "Fuerza mínima", minval = 1, maxval = 20, group = g1, toolt
 anc  = input.float(0.3, "Ancho de la zona (x ATR de 4h)", minval = 0.1, maxval = 2, step = 0.1, group = g1)
 g2 = "2 · LONG y SHORT"
 tipo = input.string("Al romper la zona", "Cuándo avisar", options = ["Al romper la zona", "Al romper y volver a tocarla", "No avisar"], group = g2, tooltip = "Al romper: la vela cierra al otro lado de la zona. Romper y volver: además el precio vuelve a la zona y luego supera el extremo de la rotura. Avisa más tarde y menos veces.")
-g3 = "3 · Aspecto"
+g4 = "3 · Objetivos para alargar"
+nObj = input.int(5, "Objetivos por lado", minval = 0, maxval = 10, group = g4, tooltip = "Las siguientes zonas por arriba y por abajo, de la más cercana a la más lejana. Con 0 no salen.")
+verT = input.bool(true, "Tabla de objetivos", group = g4, tooltip = "En blanco las zonas fuertes y en gris las flojas, donde el precio giró menos veces.")
+posT = input.string("Abajo izquierda", "Sitio de la tabla", options = ["Abajo derecha", "Abajo izquierda", "Arriba derecha", "Centro derecha"], group = g4)
+todL = input.bool(false, "Dibujar también los muy lejanos", group = g4, tooltip = "Las velas se verán más pequeñas, porque el gráfico tiene que abrirse hasta esas zonas.")
+g3 = "4 · Aspecto"
 somb = input.bool(true, "Sombrear la zona", group = g3)
+verR = input.bool(true, "Dejar la línea de las zonas rotas", group = g3, tooltip = "Cada LONG o SHORT deja dibujada la zona que rompió. La línea sigue hacia la derecha para que veas el retesteo, y se corta si el precio cierra de vuelta al otro lado o pasan 60 velas.")
 estL = input.string("Discontinua", "Línea", options = ["Discontinua", "Continua", "Puntos"], group = g3)
 grL  = input.int(2, "Grosor", minval = 1, maxval = 4, group = g3)
 UP   = input.color(#26a69a, "Soporte / LONG", group = g3)
@@ -5147,6 +5153,7 @@ type Zona
     int   ult
     int   pri
 var array<Zona> zs = array.new<Zona>()
+var array<Zona> zo = array.new<Zona>()
 var array<float> pr = array.new<float>()
 var array<int> pw = array.new<int>()
 var array<int> pt = array.new<int>()
@@ -5168,6 +5175,7 @@ if bar_index > last_bar_index - 300 and todo != prev and not na(aB)
     pw.clear()
     pt.clear()
     zs.clear()
+    zo.clear()
     if use1 and secs <= 3600
         carga(t1, 1)
     if use4 and secs <= 14400
@@ -5200,9 +5208,9 @@ if bar_index > last_bar_index - 300 and todo != prev and not na(aB)
             i1.push(b - 1)
             fu.push(su)
         // Primero la zona con más fuerza; las que quedan demasiado cerca se descartan
-        for k = 1 to 60
+        for k = 1 to 120
             int mx = fu.max()
-            if mx < minF
+            if mx < math.min(minF, 2)
                 break
             int i = fu.indexof(mx)
             float s = 0.0
@@ -5220,7 +5228,11 @@ if bar_index > last_bar_index - 300 and todo != prev and not na(aB)
             float md = s / w
             float hi = math.max(pr.get(ix.get(i1.get(i))), md + 0.15 * aB)
             float lo = math.min(pr.get(ix.get(i0.get(i))), md - 0.15 * aB)
-            zs.push(Zona.new(hi, lo, md, mx, i1.get(i) - i0.get(i) + 1, tf, ul, pi))
+            Zona nz1 = Zona.new(hi, lo, md, mx, i1.get(i) - i0.get(i) + 1, tf, ul, pi)
+            // Las flojas solo sirven de objetivo: ni se sombrean ni dan aviso
+            zo.push(nz1)
+            if mx >= minF
+                zs.push(nz1)
             for j = 0 to m - 1
                 if math.abs(pr.get(ix.get(j)) - md) < 3 * r
                     fu.set(j, 0)
@@ -5246,6 +5258,20 @@ venia(Zona z) =>
 var array<float> uM = array.new<float>()
 var array<int> uT = array.new<int>()
 var array<int> uD = array.new<int>()
+// Líneas de zonas rotas que aún siguen abiertas
+var array<line> rL = array.new<line>()
+var array<float> rF = array.new<float>()
+var array<int> rD = array.new<int>()
+var array<int> rB = array.new<int>()
+if rL.size() > 0
+    for i = rL.size() - 1 to 0
+        rL.get(i).set_x2(bar_index)
+        bool falla = conf and (rD.get(i) > 0 ? close < rF.get(i) : close > rF.get(i))
+        if falla or bar_index - rB.get(i) >= 60
+            rL.remove(i)
+            rF.remove(i)
+            rD.remove(i)
+            rB.remove(i)
 // Como mucho un aviso igual por zona cada 4 horas
 libre(float v, int d) =>
     bool r = true
@@ -5268,6 +5294,14 @@ aviso(int d, Zona z, string q) =>
             uD.shift()
         string t = d > 0 ? "LONG" : "SHORT"
         label.new(bar_index, d > 0 ? low : high, t, style = d > 0 ? label.style_label_up : label.style_label_down, color = d > 0 ? UP : DN, textcolor = color.white, size = size.small, tooltip = q + " " + fmt(z.bot) + " - " + fmt(z.top) + ". La rotura falla si cierra " + (d > 0 ? "por debajo de " + fmt(z.bot) : "por encima de " + fmt(z.top)) + ".")
+        if verR
+            color c = d > 0 ? UP : DN
+            int x0 = math.max(0, bar_index - 20)
+            rL.push(line.new(x0, z.mid, bar_index, z.mid, color = color.new(c, 15), style = line.style_solid, width = 2))
+            rF.push(d > 0 ? z.bot : z.top)
+            rD.push(d)
+            rB.push(bar_index)
+            label.new(x0, z.mid, fmt(z.mid), style = label.style_label_lower_left, color = color.new(c, 100), textcolor = c, size = size.small, tooltip = "Zona rota: " + fmt(z.bot) + " - " + fmt(z.top))
         alert(t + " " + syminfo.ticker + " a " + str.tostring(close, format.mintick) + " · " + q + " " + fmt(z.mid) + " · falla si cierra " + (d > 0 ? "por debajo de " + fmt(z.bot) : "por encima de " + fmt(z.top)), alert.freq_once_per_bar_close)
     0
 var int ps = 0
@@ -5321,13 +5355,27 @@ pinta(Zona z, color c) =>
     ln.push(line.new(x0, z.mid, bar_index + 4, z.mid, color = color.new(c, 10), style = es, width = grL))
     tx.push(label.new(bar_index + 4, z.mid >= close ? z.top : z.bot, fmt(z.mid) + "  " + pct(z.mid), style = z.mid >= close ? label.style_label_lower_right : label.style_label_upper_right, color = color.new(c, 100), textcolor = c, size = size.small, tooltip = "Zona " + fmt(z.bot) + " - " + fmt(z.top) + ". " + str.tostring(z.n) + (z.n == 1 ? " giro" : " giros") + ". Fuerza " + str.tostring(z.f) + "."))
     0
+// Objetivo: línea fina, solo a la derecha
+meta(Zona z, color c) =>
+    ln.push(line.new(math.max(0, bar_index - 60), z.mid, bar_index + 4, z.mid, color = color.new(c, 35), style = line.style_dotted, width = 1))
+    tx.push(label.new(bar_index + 4, z.mid, fmt(z.mid) + "  " + pct(z.mid), style = z.mid >= close ? label.style_label_lower_right : label.style_label_upper_right, color = color.new(c, 100), textcolor = color.new(c, 20), size = size.small, tooltip = "Objetivo " + fmt(z.bot) + " - " + fmt(z.top) + ". Fuerza " + str.tostring(z.f) + "."))
+    0
+var table tb = table.new(posT == "Abajo izquierda" ? position.bottom_left : posT == "Arriba derecha" ? position.top_right : posT == "Centro derecha" ? position.middle_right : position.bottom_right, 3, 11, bgcolor = color.new(#0b0f14, 8))
 if barstate.islast
+    if verT and nObj > 0
+        table.clear(tb, 0, 0, 2, 10)
+        // Hueco para que el logo del gráfico no tape los números
+        if posT == "Abajo izquierda"
+            table.cell(tb, 0, 0, "            ", text_size = size.small)
+        table.cell(tb, 1, 0, "Si sube", text_color = UP, text_size = size.small)
+        table.cell(tb, 2, 0, "Si baja", text_color = DN, text_size = size.small)
     while ln.size() > 0
         line.delete(ln.pop())
     while tx.size() > 0
         label.delete(tx.pop())
     while bx.size() > 0
         box.delete(bx.pop())
+    array<float> ya = array.new<float>()
     if zs.size() > 0
         for z in zs
             if close <= z.top and close >= z.bot
@@ -5348,7 +5396,26 @@ if barstate.islast
                 // La más cercana sale siempre; las muy alejadas no, para no aplastar las velas
                 if k == 1 or math.abs(e.mid - close) < ex
                     pinta(e, d > 0 ? DN : UP)
-                lim := e.mid`},{key:`sr-niveles`,name:`SR Niveles · Rotura y retesteo`,description:`Ayuda para leer el mercado con el método de los directos: niveles macro de 4 horas con toques, rotura con cierre de vela, retesteo, fuera si vuelve y siguiente nivel. Avisa de qué vigilar, con horario de Nueva York, liquidez estimada y corte por ROE. Para 1m o 3m. No es una señal automática: probado en 6 meses, entrar siempre pierde las comisiones.`,category:`Señales`,language:`pine`,source:`//@version=6
+                    ya.push(e.mid)
+                lim := e.mid
+            if nObj > 0
+                lim := close
+                for k = 1 to nObj
+                    Zona e = na
+                    for z in zo
+                        float bo = d > 0 ? z.bot : z.top
+                        if (bo - close) * d > 0 and (z.mid - lim) * d > 0
+                            if na(e)
+                                e := z
+                            else if (z.mid - e.mid) * d < 0
+                                e := z
+                    if na(e)
+                        break
+                    if not ya.includes(e.mid) and (todL or math.abs(e.mid - close) < ex * 1.7)
+                        meta(e, d > 0 ? DN : UP)
+                    if verT
+                        table.cell(tb, d > 0 ? 1 : 2, k, fmt(e.mid) + "  " + pct(e.mid), text_color = e.f >= minF ? color.white : color.gray, text_size = size.small)
+                    lim := e.mid`},{key:`sr-niveles`,name:`SR Niveles · Rotura y retesteo`,description:`Ayuda para leer el mercado con el método de los directos: niveles macro de 4 horas con toques, rotura con cierre de vela, retesteo, fuera si vuelve y siguiente nivel. Avisa de qué vigilar, con horario de Nueva York, liquidez estimada y corte por ROE. Para 1m o 3m. No es una señal automática: probado en 6 meses, entrar siempre pierde las comisiones.`,category:`Señales`,language:`pine`,source:`//@version=6
 // SR Niveles · Rotura y retesteo v2.0 · niveles macro
 // Método por pasos: nivel con toques -> rotura con cierre -> retesteo -> fuera si vuelve -> siguiente nivel.
 // La liquidez es una ESTIMACIÓN por volumen y apalancamiento, no liquidaciones reales.
