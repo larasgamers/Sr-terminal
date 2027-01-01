@@ -5473,7 +5473,7 @@ if barstate.islast
                     lim := e.mid`},{key:`srv2-dynamic`,name:`Support Resistance Dynamic v2 (LonesomeTheBlue)`,description:`Soportes y resistencias con los giros del gráfico que tengas abierto: hasta 5 líneas con su precio y su %. Es el indicador de LonesomeTheBlue (licencia MPL 2.0) pasado a Pine v6. Las líneas cambian con la temporalidad y no marca LONG ni SHORT.`,category:`Multi-timeframe`,language:`pine`,source:`// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
 // © LonesomeTheBlue
 // Pasado de Pine v5 a v6. El cálculo es el mismo que el original; solo cambia lo que v6 obliga a escribir de otra forma.
-// En el terminal las etiquetas salen 14 velas antes del final, no 20 después, para que se vean sin mover el gráfico.
+// En el terminal las etiquetas salen 24 velas antes del final, no 20 después, para que se vean sin mover el gráfico.
 
 //@version=6
 indicator('Support Resistance - Dynamic v2', 'SRv2', overlay = true)
@@ -5483,7 +5483,7 @@ maxnumpp = input.int(defval = 20, title = ' Maximum Number of Pivot', minval = 5
 ChannelW = input.int(defval = 10, title = 'Maximum Channel Width %', minval = 1, group = 'Setup')
 maxnumsr = input.int(defval = 5, title = ' Maximum Number of S/R', minval = 1, maxval = 10, group = 'Setup')
 min_strength = input.int(defval = 2, title = ' Minimum Strength', minval = 1, maxval = 10, group = 'Setup')
-labelloc = input.int(defval = -14, title = 'Label Location', group = 'Colors', tooltip = 'Positive numbers reference future bars, negative numbers reference histical bars')
+labelloc = input.int(defval = -24, title = 'Label Location', group = 'Colors', tooltip = 'Positive numbers reference future bars, negative numbers reference histical bars')
 linestyle = input.string(defval = 'Dashed', title = 'Line Style', options = ['Solid', 'Dotted', 'Dashed'], group = 'Colors')
 linewidth = input.int(defval = 2, title = 'Line Width', minval = 1, maxval = 4, group = 'Colors')
 resistancecolor = input.color(defval = color.red, title = 'Resistance Color', group = 'Colors')
