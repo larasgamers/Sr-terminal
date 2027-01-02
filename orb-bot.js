@@ -6,7 +6,7 @@
 (function (raiz) {
   'use strict';
 
-  var SYM_NQ = 'HYPERLIQUID:xyz:XYZ100', SYM_BTC = 'BINANCE:BTCUSDT';
+  var SYM_NQ = 'HYPERLIQUID:xyz:XYZ100', SYM_SP = 'HYPERLIQUID:xyz:SP500', SYM_BTC = 'BINANCE:BTCUSDT';
   var DEFAULT_WORKER = 'https://sr-breakout-bot.larasgamers.workers.dev';
   var fNY = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York',
@@ -89,9 +89,9 @@
   if (!S.dias) S.dias = {}; if (!S.meta) S.meta = {}; if (!S.notif) S.notif = {};
   var fp = function (p) { return Number(p).toFixed(2); };
   var TF_SEC = { '1': 60, '5': 300 }, TF_TXT = { '1': '1M', '5': '5M' };
-  var MKT_LIST = { both: [SYM_NQ, SYM_BTC], btc: [SYM_BTC], nq: [SYM_NQ] };
-  var labelSym = function (s) { return s === SYM_BTC ? 'BTC' : 'Nasdaq'; };
-  var tagSym = function (s) { return s === SYM_BTC ? '#BTC/USDT' : '#NAS100/USD'; };
+  var MKT_LIST = { all: [SYM_NQ, SYM_SP, SYM_BTC], idx: [SYM_NQ, SYM_SP], both: [SYM_NQ, SYM_BTC], btc: [SYM_BTC], nq: [SYM_NQ], sp: [SYM_SP] };
+  var labelSym = function (s) { return s === SYM_BTC ? 'BTC' : s === SYM_SP ? 'SP500' : 'Nasdaq'; };
+  var tagSym = function (s) { return s === SYM_BTC ? '#BTC/USDT' : s === SYM_SP ? '#SP500/USD' : '#NAS100/USD'; };
   var di = function (t) { txt = t; pinta(); };
 
   async function enviaTelegram(texto, forzar) {
@@ -211,7 +211,7 @@
     var nq = raiz.srNqCaja; if (!nq || !nq.parentNode || (caja && caja.isConnected)) return;
     var el = function (t, k, x) { var e = document.createElement(t); if (k) e.className = k; if (x) e.textContent = x; return e; };
     caja = el('div', 'sr-box');
-    caja.append(el('h4', 'oc-sub', 'Auto-operar · SR ORB (Nasdaq + BTC)'), el('div', 'oc-muted', 'Apertura NY (09:30–09:35 NY, Lun–Vie): rotura + FVG + retesteo + envolvente, 1 op/día por activo, TP 1:2 RR. Backtest 60d 5m: Nasdaq PF 3,14 (+10,3R) · BTC PF 1,96 (+8,0R).'));
+    caja.append(el('h4', 'oc-sub', 'Auto-operar · SR ORB (Nasdaq · SP500 · BTC)'), el('div', 'oc-muted', 'Apertura NY (09:30–09:35 NY, Lun–Vie): rotura + FVG + retesteo + envolvente, 1 op/día por activo, TP 1:2 RR. Reenvía señal SRSignal + captura del gráfico + TP/SL a Telegram.'));
 
     var sel = function (lbl, val, opts, fn) {
       var l = el('label', 'oc-field'), s = el('select', 'oc-select');
@@ -222,7 +222,7 @@
 
     var r0 = el('div', 'sr-two');
     r0.append(
-      sel('Mercados (Lun–Vie)', C.mkt, [['both', 'Nasdaq + BTC (rec.)'], ['btc', 'Solo BTC'], ['nq', 'Solo Nasdaq']], function (v) { C.mkt = v; }),
+      sel('Mercados (Lun–Vie)', C.mkt, [['all', 'Nasdaq + SP500 + BTC'], ['idx', 'Nasdaq + SP500'], ['both', 'Nasdaq + BTC'], ['nq', 'Solo Nasdaq'], ['sp', 'Solo SP500'], ['btc', 'Solo BTC']], function (v) { C.mkt = v; }),
       sel('Temporalidad', C.tf, [['5', '5m (rec.)'], ['1', '1m (Tradinverso)']], function (v) { C.tf = v; })
     );
     var r2 = el('div', 'sr-two');
