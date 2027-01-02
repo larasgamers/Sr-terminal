@@ -93,7 +93,7 @@
     return { state: state, open: tr, score: score[n - 1] || 0 };
   }
 
-  var T, C = { on: false, mkt: 'btceth', tf: '60', sens: 'med', riesgo: 1, lev: 10, tg: true }, S = { hechas: {}, meta: {}, tpNotif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
+  var T, C = { on: false, mkt: 'btc', tf: '60', sens: 'med', riesgo: 1, lev: 10, tg: true }, S = { hechas: {}, meta: {}, tpNotif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
   var lee = function (k, o) { try { Object.assign(o, JSON.parse(localStorage.getItem(k))); } catch (e) {} };
   var pon = function (k, o) { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
   lee('sr.ocsbot', C); lee('sr.ocsbot.estado', S);
