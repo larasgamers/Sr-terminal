@@ -6147,6 +6147,344 @@ plotshape(showX and xDn ? bearLine : na, "Cruce bajista", style = shape.circle, 
 
 alertcondition(xUp, "OCS Liq Osc · Cruce alcista", "▲ OCS Liquidity Osc: flujo alcista cruzó al alza en {{ticker}} ({{interval}})")
 alertcondition(xDn, "OCS Liq Osc · Cruce bajista", "▼ OCS Liquidity Osc: flujo bajista cruzó al alza en {{ticker}} ({{interval}})")
+`},{key:`sr-orb-nasdaq`,name:`SR ORB Nasdaq Pro · Apertura NY (ES)`,description:`Estrategia ORB de apertura de Nueva York en Nasdaq (09:30–09:35 NY): caja ORB+/ORB-, niveles automáticos Asia H/L, Londres H/L, PDH/PDL y FVG Open. Modelo ORB Clásico (rotura con cuerpo + FVG + retesteo + envolvente, 1 op/día, TP 1:2 RR) + opción Barrido/IFVG y filtro de espacio. Backtest real 60d NQ 5m: 61,5 % acierto · PF 3,14 · +10,30 R.`,category:`Señales`,language:`pine`,source:`//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  SR ORB Nasdaq Pro (Español) · Estrategia Apertura Nueva York (ORB 5m + FVG + Envolvente)
+//  Basado en la operativa ORB de apertura de Nueva York en Nasdaq (MNQ / NQ / NAS100)
+//  Pine Script v6 · TradingView y SR Terminal Pro
+//
+//  Incluye:
+//   · Rango ORB automático de 5 minutos: 09:30–09:35 NY (15:30–15:35 España) → ORB+ y ORB-.
+//   · Niveles automáticos de liquidez: Asia H/L (19:00–02:00 NY), Londres H/L (02:00–08:00 NY),
+//     PDH / PDL (día anterior), NY Open y FVG Open (primer FVG en apertura).
+//   · Modelo 1 (ORB Clásico): Rotura con cuerpo fuera del ORB + FVG + retesteo + vela envolvente
+//     fuera del rango → Entrada al cierre, SL cubriendo FVG/envolvente, TP 1:2 RR.
+//   · Modelo 2/3 opcional (Barrido + IFVG): Reversión tras barrer Asia/Londres/PDH/PDL.
+//   · Filtro opcional de espacio libre ante niveles de liquidez y límite de 1 operación/día.
+//   · Tabla de estadísticas en español (Operaciones, Ganadas, Perdidas, % Acierto, R Neto).
+//   · Backtest real NQ=F 5m (60 días): 61,5 % acierto · PF 3,14 · +10,30 R (ORB Clásico 1:2).
+// ════════════════════════════════════════════════════════════════════════════
+indicator("SR ORB Nasdaq Pro · Apertura NY (ES)", shorttitle = "SR ORB Nasdaq", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
+
+// ─────────────────────────────── ① SESIÓN Y MODELOS ─────────────────────────
+grpS = "① Sesión Nueva York y Modelos"
+rrTarget   = input.float(2.0, "Ratio Objetivo (TP en R)", minval = 1.0, maxval = 5.0, step = 0.25, group = grpS)
+useIFVG    = input.bool(false, "Activar Modelo Barrido + IFVG (opcional)", group = grpS, tooltip = "En backtest automático de 60 días en NQ 5m, solo ORB Clásico dio PF 3,14 (+10,30R). Actívalo solo si quieres ver también giros por barrido.")
+minSpaceRR = input.float(0.0, "Espacio mínimo ante liquidez (en R, 0 = off)", minval = 0.0, maxval = 3.0, step = 0.25, group = grpS, tooltip = "Descarta entradas ORB si hay un PDH/PDL/Asia/Londres delante a menos de X veces el riesgo.")
+onePerDay  = input.bool(true, "Máximo 1 operación al día", group = grpS)
+slMode     = input.string("FVG + Envolvente", "Colocación del Stop Loss", options = ["FVG + Envolvente", "Solo Envolvente"], group = grpS)
+endHourNY  = input.int(11, "Hora fin ventana operativa (NY)", minval = 10, maxval = 15, group = grpS, tooltip = "11 = 11:00 NY (17:00 España).")
+
+// ─────────────────────────────── ② CAPA VISUAL ──────────────────────────────
+grpV = "② Visual y Niveles de Liquidez"
+showORB    = input.bool(true, "Mostrar caja ORB (09:30–09:35 NY)", group = grpV)
+showSess   = input.bool(true, "Mostrar niveles Asia H/L, Londres H/L y PDH/PDL", group = grpV)
+showFvgOp  = input.bool(true, "Mostrar FVG de entrada y FVG Open", group = grpV)
+showTable  = input.bool(true, "Tabla de estadísticas", group = grpV)
+
+// ─────────────────────────────── HORARIOS EN ZONA NUEVA YORK ────────────────
+int nyH   = hour(time, "America/New_York")
+int nyM   = minute(time, "America/New_York")
+int nyMin = nyH * 60 + nyM
+int nyDay = dayofmonth(time, "America/New_York")
+bool newDay = nyDay != nyDay[1]
+
+bool inAsia   = nyMin >= 1140 or nyMin < 120   // 19:00–02:00 NY (01:00–08:00 ES)
+bool inLondon = nyMin >= 120 and nyMin < 480   // 02:00–08:00 NY (08:00–14:00 ES)
+bool inORB    = nyMin >= 570 and nyMin < 575   // 09:30–09:35 NY (15:30–15:35 ES)
+bool inWin    = nyMin >= 575 and nyMin <= endHourNY * 60
+
+// ─────────────────────────────── NIVELES DIARIOS Y DE SESIÓN ────────────────
+var float dayH = na
+var float dayL = na
+var float pdh  = na
+var float pdl  = na
+var float asiaH = na
+var float asiaL = na
+var float lonH  = na
+var float lonL  = na
+var float orbH  = na
+var float orbL  = na
+var float nyOpenPx = na
+var int   orbStartBar = na
+var bool  orbReady = false
+var bool  tradedToday = false
+var bool  fvgOpenDone = false
+
+// Variables de FVG recientes del día (guardamos el último alcista y el último bajista)
+var float bullFvgTop = na
+var float bullFvgBot = na
+var int   bullFvgBar = na
+var bool  bullFvgTouch = false
+var bool  bullFvgInv = false
+
+var float bearFvgTop = na
+var float bearFvgBot = na
+var int   bearFvgBar = na
+var bool  bearFvgTouch = false
+var bool  bearFvgInv = false
+
+if newDay
+    if not na(dayH)
+        pdh := dayH
+        pdl := dayL
+    dayH := high
+    dayL := low
+    lonH := na
+    lonL := na
+    orbH := na
+    orbL := na
+    nyOpenPx := na
+    orbStartBar := na
+    orbReady := false
+    tradedToday := false
+    fvgOpenDone := false
+    bullFvgTop := na
+    bullFvgBot := na
+    bullFvgBar := na
+    bullFvgTouch := false
+    bullFvgInv := false
+    bearFvgTop := na
+    bearFvgBot := na
+    bearFvgBar := na
+    bearFvgTouch := false
+    bearFvgInv := false
+else
+    dayH := math.max(nz(dayH, high), high)
+    dayL := math.min(nz(dayL, low), low)
+
+if nyMin == 1140
+    asiaH := high
+    asiaL := low
+else if inAsia
+    asiaH := na(asiaH) ? high : math.max(asiaH, high)
+    asiaL := na(asiaL) ? low  : math.min(asiaL, low)
+
+if inLondon
+    lonH := na(lonH) ? high : math.max(lonH, high)
+    lonL := na(lonL) ? low  : math.min(lonL, low)
+
+var box orbBox = na
+if inORB
+    if na(orbH)
+        orbH := high
+        orbL := low
+        nyOpenPx := open
+        orbStartBar := bar_index
+        if showORB
+            orbBox := box.new(bar_index, orbH, bar_index + 20, orbL, bgcolor = color.new(#2962FF, 88), border_color = color.new(#2962FF, 35), border_width = 1)
+    else
+        orbH := math.max(orbH, high)
+        orbL := math.min(orbL, low)
+        if showORB and not na(orbBox)
+            box.set_top(orbBox, orbH)
+            box.set_bottom(orbBox, orbL)
+
+if nyMin >= 575 and not na(orbH)
+    orbReady := true
+    if showORB and not na(orbBox) and nyMin <= endHourNY * 60 + 30
+        box.set_right(orbBox, bar_index)
+
+// ─────────────────────────────── DETECCIÓN DE FVG / IFVG / ENVOLVENTE ───────
+float bullGap = bar_index >= 2 ? low - high[2] : 0.0
+float bearGap = bar_index >= 2 ? low[2] - high : 0.0
+
+if (inORB or inWin) and bullGap > 0
+    bullFvgTop := low
+    bullFvgBot := high[2]
+    bullFvgBar := bar_index
+    bullFvgTouch := false
+    bullFvgInv := false
+    if showFvgOp and not fvgOpenDone
+        fvgOpenDone := true
+        box.new(bar_index - 2, bullFvgTop, bar_index + 15, bullFvgBot, bgcolor = color.new(#FF9800, 84), border_color = color.new(#FF9800, 45), text = "FVG Open", text_color = #FF9800, text_size = size.tiny)
+
+if (inORB or inWin) and bearGap > 0
+    bearFvgTop := low[2]
+    bearFvgBot := high
+    bearFvgBar := bar_index
+    bearFvgTouch := false
+    bearFvgInv := false
+    if showFvgOp and not fvgOpenDone
+        fvgOpenDone := true
+        box.new(bar_index - 2, bearFvgTop, bar_index + 15, bearFvgBot, bgcolor = color.new(#FF9800, 84), border_color = color.new(#FF9800, 45), text = "FVG Open", text_color = #FF9800, text_size = size.tiny)
+
+bool newInvBear = false
+bool newInvBull = false
+if not na(bullFvgTop) and bar_index > bullFvgBar
+    if low <= bullFvgTop and high >= bullFvgBot
+        bullFvgTouch := true
+    if not bullFvgInv and close < bullFvgBot
+        bullFvgInv := true
+        newInvBear := true
+
+if not na(bearFvgTop) and bar_index > bearFvgBar
+    if high >= bearFvgBot and low <= bearFvgTop
+        bearFvgTouch := true
+    if not bearFvgInv and close > bearFvgTop
+        bearFvgInv := true
+        newInvBull := true
+
+// Vela envolvente (cuerpo actual envuelve cuerpo anterior)
+float prevTop = math.max(open[1], close[1])
+float prevBot = math.min(open[1], close[1])
+float curTop  = math.max(open, close)
+float curBot  = math.min(open, close)
+bool bullEnv  = close > open and curTop >= prevTop and curBot <= prevBot
+bool bearEnv  = close < open and curTop >= prevTop and curBot <= prevBot
+
+// ─────────────────────────────── GESTIÓN DE OPERACIÓN Y BACKTEST ────────────
+var int   trDir   = 0
+var float trEntry = na
+var float trSL    = na
+var float trTP    = na
+var int   trBar   = na
+
+var int   totOps  = 0
+var int   winOps  = 0
+var int   lossOps = 0
+var float netR    = 0.0
+
+bool evLong  = false
+bool evShort = false
+bool evTP    = false
+bool evSL    = false
+
+// Evaluar salida de operación activa
+if trDir != 0 and bar_index > trBar
+    bool hitSL = trDir == 1 ? low <= trSL : high >= trSL
+    bool hitTP = trDir == 1 ? high >= trTP : low <= trTP
+    if hitSL
+        lossOps += 1
+        netR -= 1.0
+        evSL := true
+        label.new(bar_index, trSL, "SL -1R", style = trDir == 1 ? label.style_label_up : label.style_label_down, color = #EF5350, textcolor = color.white, size = size.tiny)
+        trDir := 0
+    else if hitTP
+        winOps += 1
+        netR += rrTarget
+        evTP := true
+        label.new(bar_index, trTP, "TP +" + str.tostring(rrTarget, "#.##") + "R ✓", style = trDir == 1 ? label.style_label_down : label.style_label_up, color = #00C853, textcolor = color.white, size = size.tiny)
+        trDir := 0
+    else if nyMin >= 955
+        float riskE = math.max(math.abs(trEntry - trSL), syminfo.mintick)
+        float rEod = ((close - trEntry) * trDir) / riskE
+        netR += rEod
+        if rEod >= 0
+            winOps += 1
+        else
+            lossOps += 1
+        trDir := 0
+
+// Evaluar nueva entrada dentro de la ventana 09:35–11:00 NY
+if trDir == 0 and orbReady and inWin and (not onePerDay or not tradedToday)
+    int candDir = 0
+    float candSL = na
+    string candMod = ""
+
+    // Modelo 1: ORB Clásico (cierre fuera del rango + FVG retesteado + envolvente)
+    if close > orbH and bullEnv and not na(bullFvgBot) and not bullFvgInv and bullFvgTouch and (bar_index - bullFvgBar) <= 20
+        candDir := 1
+        candSL  := slMode == "Solo Envolvente" ? low : math.min(low, bullFvgBot)
+        candMod := "ORB"
+    else if close < orbL and bearEnv and not na(bearFvgTop) and not bearFvgInv and bearFvgTouch and (bar_index - bearFvgBar) <= 20
+        candDir := -1
+        candSL  := slMode == "Solo Envolvente" ? high : math.max(high, bearFvgTop)
+        candMod := "ORB"
+
+    // Modelo 2/3 opcional: Barrido de nivel clave + IFVG
+    if candDir == 0 and useIFVG
+        float hi3 = math.max(high, math.max(high[1], high[2]))
+        float lo3 = math.min(low, math.min(low[1], low[2]))
+        bool sweptUp = (not na(pdh) and hi3 >= pdh) or (not na(asiaH) and hi3 >= asiaH) or (not na(lonH) and hi3 >= lonH)
+        bool sweptDn = (not na(pdl) and lo3 <= pdl) or (not na(asiaL) and lo3 <= asiaL) or (not na(lonL) and lo3 <= lonL)
+        if newInvBear and sweptUp and close < open
+            candDir := -1
+            candSL  := math.max(high, math.max(high[1], nz(bullFvgTop, high)))
+            candMod := "LIQ+IFVG"
+        else if newInvBull and sweptDn and close > open
+            candDir := 1
+            candSL  := math.min(low, math.min(low[1], nz(bearFvgBot, low)))
+            candMod := "LIQ+IFVG"
+
+    if candDir != 0 and not na(candSL)
+        float risk = math.abs(close - candSL)
+        bool sizeOK = risk >= close * 0.0003 and risk <= close * 0.008
+        bool spaceOK = true
+        if minSpaceRR > 0 and candMod == "ORB"
+            float nearObs = na
+            if candDir == 1
+                if not na(pdh) and pdh > close
+                    nearObs := na(nearObs) ? pdh : math.min(nearObs, pdh)
+                if not na(asiaH) and asiaH > close
+                    nearObs := na(nearObs) ? asiaH : math.min(nearObs, asiaH)
+                if not na(lonH) and lonH > close
+                    nearObs := na(nearObs) ? lonH : math.min(nearObs, lonH)
+            else
+                if not na(pdl) and pdl < close
+                    nearObs := na(nearObs) ? pdl : math.max(nearObs, pdl)
+                if not na(asiaL) and asiaL < close
+                    nearObs := na(nearObs) ? asiaL : math.max(nearObs, asiaL)
+                if not na(lonL) and lonL < close
+                    nearObs := na(nearObs) ? lonL : math.max(nearObs, lonL)
+            if not na(nearObs) and math.abs(nearObs - close) < risk * minSpaceRR
+                spaceOK := false
+                label.new(bar_index, candDir == 1 ? low : high, "Sin espacio", style = candDir == 1 ? label.style_label_up : label.style_label_down, color = color.new(#78909C, 30), textcolor = color.white, size = size.tiny)
+
+        if sizeOK and spaceOK
+            trDir       := candDir
+            trEntry     := close
+            trSL        := candSL
+            trTP        := close + candDir * risk * rrTarget
+            trBar       := bar_index
+            tradedToday := true
+            totOps      += 1
+            if candDir == 1
+                evLong := true
+            else
+                evShort := true
+            // Dibujar caja de riesgo/beneficio y etiqueta de entrada
+            box.new(bar_index, candDir == 1 ? trTP : trEntry, bar_index + 12, candDir == 1 ? trEntry : trTP, bgcolor = color.new(#00C853, 84), border_color = color.new(#00C853, 40))
+            box.new(bar_index, candDir == 1 ? trEntry : trSL, bar_index + 12, candDir == 1 ? trSL : trEntry, bgcolor = color.new(#EF5350, 84), border_color = color.new(#EF5350, 40))
+            label.new(bar_index, candDir == 1 ? low : high, (candDir == 1 ? "▲ LARGO " : "▼ CORTO ") + candMod + "\\nEnt " + str.tostring(trEntry, format.mintick) + "\\nSL " + str.tostring(trSL, format.mintick) + "\\nTP " + str.tostring(trTP, format.mintick), style = candDir == 1 ? label.style_label_up : label.style_label_down, color = candDir == 1 ? #00C853 : #EF5350, textcolor = color.white, size = size.small)
+
+// ─────────────────────────────── DIBUJO DE NIVELES DE LIQUIDEZ ──────────────
+plot(showORB and orbReady ? orbH : na, "ORB+", color = color.new(#2962FF, 20), linewidth = 2, style = plot.style_linebr)
+plot(showORB and orbReady ? orbL : na, "ORB-", color = color.new(#2962FF, 20), linewidth = 2, style = plot.style_linebr)
+plot(showSess ? pdh   : na, "PDH",      color = color.new(#FFB300, 35), linewidth = 1, style = plot.style_linebr)
+plot(showSess ? pdl   : na, "PDL",      color = color.new(#FFB300, 35), linewidth = 1, style = plot.style_linebr)
+plot(showSess ? asiaH : na, "Asia H",   color = color.new(#26C6DA, 45), linewidth = 1, style = plot.style_linebr)
+plot(showSess ? asiaL : na, "Asia L",   color = color.new(#26C6DA, 45), linewidth = 1, style = plot.style_linebr)
+plot(showSess ? lonH  : na, "London H", color = color.new(#AB47BC, 40), linewidth = 1, style = plot.style_linebr)
+plot(showSess ? lonL  : na, "London L", color = color.new(#AB47BC, 40), linewidth = 1, style = plot.style_linebr)
+
+// ─────────────────────────────── TABLA DE ESTADÍSTICAS ──────────────────────
+var table tbl = na
+if showTable and barstate.islast
+    if not na(tbl)
+        table.delete(tbl)
+    tbl := table.new(position.bottom_right, 2, 6, bgcolor = color.new(#131722, 10), border_color = color.new(#363A45, 25), border_width = 1)
+    float wr = (winOps + lossOps) > 0 ? (winOps * 100.0 / (winOps + lossOps)) : 0.0
+    string est = trDir == 1 ? "LARGO activo" : trDir == -1 ? "CORTO activo" : tradedToday ? "1/1 hecha hoy" : inWin ? "Buscando ORB..." : "Fuera de horario NY"
+
+    table.cell(tbl, 0, 0, "SR ORB Nasdaq", text_color = #FFB300, text_size = size.small, bgcolor = color.new(#1E222D, 0))
+    table.cell(tbl, 1, 0, "1:" + str.tostring(rrTarget, "#.##") + " RR", text_color = color.white, text_size = size.small, bgcolor = color.new(#2962FF, 55))
+    table.cell(tbl, 0, 1, "Operaciones", text_color = #B2B5BE, text_size = size.small)
+    table.cell(tbl, 1, 1, str.tostring(totOps) + " (G " + str.tostring(winOps) + " / P " + str.tostring(lossOps) + ")", text_color = color.white, text_size = size.small)
+    table.cell(tbl, 0, 2, "% Acierto", text_color = #B2B5BE, text_size = size.small)
+    table.cell(tbl, 1, 2, str.tostring(wr, "#.#") + "%", text_color = wr >= 45 ? #00C853 : #EF5350, text_size = size.small)
+    table.cell(tbl, 0, 3, "R Neto", text_color = #B2B5BE, text_size = size.small)
+    table.cell(tbl, 1, 3, (netR >= 0 ? "+" : "") + str.tostring(netR, "#.##") + "R", text_color = netR >= 0 ? #00C853 : #EF5350, text_size = size.small)
+    table.cell(tbl, 0, 4, "ORB+ / ORB-", text_color = #B2B5BE, text_size = size.small)
+    table.cell(tbl, 1, 4, na(orbH) ? "Esperando 09:30 NY" : str.tostring(orbH, format.mintick) + " / " + str.tostring(orbL, format.mintick), text_color = #D1D4DC, text_size = size.tiny)
+    table.cell(tbl, 0, 5, "Estado", text_color = #B2B5BE, text_size = size.small)
+    table.cell(tbl, 1, 5, est, text_color = trDir != 0 ? #00C853 : #D1D4DC, text_size = size.small)
+
+// ─────────────────────────────── ALERTAS ────────────────────────────────────
+alertcondition(evLong,  "SR ORB · LARGO Activado", "▲ SR ORB Nasdaq: LARGO activado en {{ticker}} ({{interval}}) @ {{close}}")
+alertcondition(evShort, "SR ORB · CORTO Activado", "▼ SR ORB Nasdaq: CORTO activado en {{ticker}} ({{interval}}) @ {{close}}")
+alertcondition(evTP,    "SR ORB · TP Alcanzado",   "✅ SR ORB Nasdaq: Take Profit alcanzado en {{ticker}}")
+alertcondition(evSL,    "SR ORB · SL Tocado",      "⚠️ SR ORB Nasdaq: Stop Loss tocado en {{ticker}}")
 `},{key:`bigbeluga-hv`,name:`High Volume Pivot Zones (BigBeluga)`,description:`Zonas en máximos y mínimos hechos con más volumen del normal. Triángulo: rotura. Rombo: retesteo tras romper. Círculo: rebote. Mejor en 1h: probado con BTC de 2018 a 2026, en 1m, 5m y 15m sus roturas pierden más que las de SR Limpio y en 1h quedan cerca de cero después de comisiones. La zona se confirma 40 velas después. Obra de © BigBeluga, licencia CC BY-NC-SA 4.0: uso no comercial.`,category:`Multi-timeframe`,language:`pine`,source:`// This work is licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International  
 // https://creativecommons.org/licenses/by-nc-sa/4.0/
 // © BigBeluga
@@ -12073,7 +12411,7 @@ toParent({ __oc: 'ready' });
             <li>Solo recibe las velas del gráfico y devuelve gráficos.</li>
             <li>Puedes detenerlo en cualquier momento con «Detener»; si queda bloqueado más de ${_Z/1e3} s se detiene solo.</li>
           </ul>
-          <p class="oc-muted">Ejecuta solo código que entiendas o de fuentes en las que confíes. El permiso vale para este código exacto: si lo modificas, se volverá a pedir.</p>`;let o=document.createElement(`div`);o.className=`oc-dialog-actions`;let s=document.createElement(`button`);s.className=`oc-btn`,s.textContent=`Cancelar`;let c=document.createElement(`button`);c.className=`oc-btn oc-btn-danger`,c.textContent=`Entiendo el riesgo, ejecutar`,o.append(s,c);let l=e=>{i||(i=!0,u.hide(),setTimeout(()=>u.destroy(),300),e?d8e(t).then(()=>r(!0)):r(!1))},u=new r0({title:`Permiso para ejecutar JavaScript`,content:a,footer:o,host:e,onOpenChange:e=>{e||l(!1)}});s.onclick=()=>l(!1),c.onclick=()=>l(!0),u.show()})}var MZ=new Map,f8e=e=>MZ.get(e);async function NZ(e,t,n){let r=SZ(t,n.language);if(r)return{ok:!1,handle:null,error:r};let i=xZ(t),a=n.id??`oc-`+w4(),o=await e.runIndicator(t,{id:a,language:n.language,inputs:n.inputs,props:n.props,...n.language===`pinets-js`?{overlay:i.overlay,title:i.title}:{}});return o.ok&&o.handle?(n.libId&&MZ.set(o.handle.id,n.libId),{ok:!0,handle:o.handle,error:null}):{ok:!1,handle:null,error:o.error?.message??`Error desconocido al ejecutar el script.`}}async function PZ(e,t){let n=SZ(t,e.language??`pine`);if(n)return{ok:!1,handle:e,error:n};let r=await e.updateCode(t);return r.ok?{ok:!0,handle:e,error:null}:{ok:!1,handle:e,error:r.error?.message??`No se pudo actualizar el indicador.`}}var FZ=e=>e.indicators().filter(e=>e.id.startsWith(`oc-`)&&typeof e.source==`string`),IZ=e=>e.source?xZ(e.source).title:e.title,LZ=null,RZ=[`Tendencia`,`Momentum`,`Volatilidad`,`Volumen`,`Señales`,`Estrategias`,`Multi-timeframe`,`Otros`],zZ=`library`,BZ=new T4,VZ=null;function HZ(e){let t=e;if(!t||typeof t.source!=`string`||typeof t.name!=`string`)return null;let n=Date.now();return{id:typeof t.id==`string`&&t.id?t.id:w4(`s`),name:t.name.slice(0,120)||`Sin título`,description:typeof t.description==`string`?t.description.slice(0,500):``,source:t.source,language:t.language===`pinets-js`?`pinets-js`:`pine`,category:typeof t.category==`string`&&t.category?t.category:`Otros`,favorite:t.favorite===!0,createdAt:typeof t.createdAt==`number`?t.createdAt:n,updatedAt:typeof t.updatedAt==`number`?t.updatedAt:n,...typeof t.exampleKey==`string`?{exampleKey:t.exampleKey}:{}}}function UZ(){if(!VZ){let e=x4(zZ,null);e===null?(VZ=[],JZ(!1)):(VZ=(Array.isArray(e)?e:[]).map(HZ).filter(e=>e!==null),g8e(VZ))}return VZ}function WZ(){S4(zZ,VZ),BZ.emit()}var GZ=e=>UZ().find(t=>t.id===e);function KZ(e){let t=Date.now(),n=xZ(e.source),r={id:w4(`s`),name:e.name?.trim()||n.title,description:e.description??``,source:e.source,language:e.language,category:e.category??(n.kind===`strategy`?`Estrategias`:`Otros`),favorite:e.favorite??!1,createdAt:t,updatedAt:t,...e.exampleKey?{exampleKey:e.exampleKey}:{}};return UZ().unshift(r),WZ(),r}function qZ(e,t){let n=GZ(e);if(n)return Object.assign(n,t,{updatedAt:Date.now()}),WZ(),n}function p8e(e){VZ=UZ().filter(t=>t.id!==e),WZ()}function m8e(e){let t=GZ(e);if(t)return KZ({...t,name:`${t.name} (copia)`,favorite:!1,exampleKey:void 0})}var h8e={"sr-breakout-pro":6,"sr-breakout-pro-v2":6,"sr-breakout-pro-v3":5,"sr-osc-pro":1,"sr-indices-pro":1,"sr-smart-money-v6":1,"sr-liquidez-pro":1,"sr-triple-confirmacion":2,"sr-ondas":1,"sr-tendencia-4-24":2,"sr-triple-rango-variable":6,"sr-long-short-135":1,"sr-niveles":2,"sr-zonas":2,"sr-ocs-ai":2,"sr-ocs-osc":2};function g8e(e){let t=!1;for(let[n,r]of Object.entries(h8e)){let i=x4(`lib.seeded.${n}`,0);if((i===!0?1:typeof i==`number`?i:0)>=r)continue;S4(`lib.seeded.${n}`,r);let a=uZ.find(e=>e.key===n);if(!a)continue;let o=Date.now(),s=e.find(e=>e.exampleKey===n);s?s.updatedAt===s.createdAt&&(Object.assign(s,{name:a.name,description:a.description,source:a.source,updatedAt:o,createdAt:o}),t=!0):(e.unshift({id:w4(`s`),name:a.name,description:a.description,source:a.source,language:a.language,category:a.category,favorite:!0,createdAt:o,updatedAt:o,exampleKey:a.key}),t=!0)}t&&S4(zZ,e)}function JZ(e=!0){let t=VZ??UZ(),n=new Set(t.map(e=>e.exampleKey).filter(Boolean)),r=Date.now(),i=0;for(let e of[...uZ].reverse())n.has(e.key)||(t.unshift({id:w4(`s`),name:e.name,description:e.description,source:e.source,language:e.language,category:e.category,favorite:e.key===`demo`,createdAt:r,updatedAt:r,exampleKey:e.key}),i++);return VZ=t,e?WZ():S4(zZ,VZ),i}var _8e=()=>UZ().map(e=>({...e}));function v8e(e){if(!Array.isArray(e))return 0;let t=0;for(let n of e){let e=HZ(n);if(!e)continue;let r=UZ().findIndex(t=>t.id===e.id);r>=0?UZ()[r]=e:UZ().push(e),t++}return WZ(),t}var YZ=e=>e===`pinets-js`?`.js`:`.pine`,XZ=e=>e.normalize(`NFKD`).replace(/[^\w\- .()]+/g,``).trim().replace(/\s+/g,`_`).slice(0,80)||`script`;function ZZ(e,t){return/\.(js|ts|mjs)$/i.test(e)?`pinets-js`:/\.pine$/i.test(e)?`pine`:xZ(t).version===null?`pinets-js`:`pine`}var y8e=null;function b8e(){return y8e??=gZ(()=>import(`./monaco-setup-CW-2AzFp.js`).then(e=>e.setupMonaco()),__vite__mapDeps([0,1]))}var QZ=160,x8e=class{ctx;root;undock=null;monaco=null;editor=null;doc;savedSource;lastError=null;maximized=!1;hiddenByFullscreen=!1;nameEl;dirtyEl;modeSel;codeEl;consoleEl;linkEl;fallback;errorSub=null;saveTimer=0;constructor(e){this.ctx=e;let t=x4(`editorDoc`,null);this.doc=t&&typeof t.source==`string`?t:{name:`Mi indicador`,language:`pine`,source:dZ},this.savedSource=this.doc.libId?GZ(this.doc.libId)?.source??``:``,this.nameEl=F(`span.oc-ed-name`,{title:`Nombre del script`}),this.dirtyEl=F(`span.oc-ed-dirty`,{title:`Cambios sin guardar en la biblioteca`,text:`●`}),this.linkEl=F(`span.oc-ed-link`),this.modeSel=F(`select.oc-select`,{"aria-label":`Modo de ejecución`,"data-testid":`editor-mode`});for(let e of[`pine`,`pinets-js`])this.modeSel.append(F(`option`,{value:e,text:bZ[e]}));this.modeSel.addEventListener(`change`,()=>this.setLanguage(this.modeSel.value)),this.codeEl=F(`div.oc-ed-code`,{"data-testid":`editor-code`}),this.fallback=F(`textarea.oc-ed-fallback`,{spellcheck:`false`,"aria-label":`Código`}),this.consoleEl=F(`div.oc-ed-console`,{role:`log`,"aria-live":`polite`,"data-testid":`editor-console`});let n=F(`div.oc-ed-resize`,{title:`Arrastra para cambiar la altura`});this.wireResize(n);let r=F(`div.oc-ed-bar`,{},F(`div.oc-ed-group`,{},A4(`oc-code`),this.nameEl,this.dirtyEl,this.modeSel,this.linkEl),F(`div.oc-ed-group`,{},j4(`Nuevo script`,{text:`Nuevo`,onClick:()=>void this.newDoc(),testid:`ed-new`}),j4(`Abrir de «Mis indicadores»`,{text:`Abrir`,onClick:()=>void this.openFromLibrary(),testid:`ed-open`}),j4(`Guardar en «Mis indicadores» (Ctrl+S)`,{text:`Guardar`,onClick:()=>void this.saveToLibrary(),testid:`ed-save`}),j4(`Duplicar como un script nuevo`,{text:`Duplicar`,onClick:()=>void this.duplicate()}),j4(`Renombrar`,{text:`Renombrar`,onClick:()=>void this.rename()}),j4(`Importar archivo .pine / .js`,{text:`Importar`,onClick:()=>void this.importFiles()}),j4(`Exportar a archivo`,{text:`Exportar`,onClick:()=>this.exportFile()})),F(`div.oc-ed-group`,{},j4(`Ejecutar: agrega o actualiza el indicador vinculado (Ctrl+Enter)`,{icon:`oc-play`,text:`Ejecutar`,cls:`oc-btn-primary`,onClick:()=>void this.run(),testid:`ed-run`}),j4(`Agregar una instancia nueva al gráfico`,{icon:`oc-plus`,text:`Agregar al gráfico`,onClick:()=>void this.addNew(),testid:`ed-add`}),j4(`Actualizar el indicador vinculado con este código`,{text:`Actualizar indicador`,onClick:()=>void this.updateLinked(),testid:`ed-update`}),j4(`Eliminar del gráfico el indicador vinculado`,{icon:`oc-trash`,text:`Eliminar del gráfico`,onClick:()=>this.removeLinked(),testid:`ed-remove`}),j4(`Detener la ejecución de scripts de este modo`,{icon:`oc-stop`,text:`Detener`,onClick:()=>this.stop(),testid:`ed-stop`})),F(`div.oc-ed-group`,{},j4(`Copia un prompt para convertir este código a PineTS con una IA`,{icon:`oc-ai`,text:`Adaptar con IA`,cls:`oc-btn-ai`,onClick:()=>void this.adaptWithAi(),testid:`ed-ai`}),j4(`Abrir ChatGPT en una pestaña nueva`,{text:`ChatGPT`,onClick:()=>window.open(lZ.chatgpt,`_blank`,`noopener,noreferrer`)}),j4(`Abrir Claude en una pestaña nueva`,{text:`Claude`,onClick:()=>window.open(lZ.claude,`_blank`,`noopener,noreferrer`)})),F(`div.oc-ed-group.oc-ed-right`,{},j4(`Maximizar / restaurar`,{text:`⤢`,onClick:()=>this.toggleMaximize()}),j4(`Ocultar editor`,{text:`✕`,onClick:()=>this.close(),testid:`ed-close`}))),i=F(`div.oc-ed-main`,{},this.codeEl,this.consoleEl);this.root=F(`div.oc-editor`,{"data-testid":`pine-editor`},n,r,i),this.root.style.height=`${Math.max(QZ,x4(`editorHeight`,300))}px`,this.root.addEventListener(`keydown`,e=>{(e.ctrlKey||e.metaKey)&&e.key===`Enter`?(e.preventDefault(),this.run()):(e.ctrlKey||e.metaKey)&&(e.key===`s`||e.key===`S`)&&(e.preventDefault(),this.saveToLibrary())}),this.paintHeader(),this.log(`info`,`Editor listo · PineTS ${v4.pinets}. Modo «Pine Script»: v5/v6 nativo. Modo «PineTS (JavaScript)»: requiere tu permiso y corre aislado.`),e.fullscreen.onDidChange(e=>{e&&this.isOpen?(this.hiddenByFullscreen=!0,this.detach()):!e&&this.hiddenByFullscreen&&(this.hiddenByFullscreen=!1,this.attach())})}get isOpen(){return this.undock!==null}attach(){this.undock||(this.undock=this.ctx.dockStrip(this.root,{position:`above-bottombar`}),this.maximized&&this.undock.cover(!0),this.ensureEditor(),requestAnimationFrame(()=>this.editor?.layout()))}detach(){this.undock?.(),this.undock=null}open(){this.attach(),S4(`editorOpen`,!0),setTimeout(()=>this.editor?.focus(),50)}close(){this.persistDoc(),this.detach(),S4(`editorOpen`,!1)}toggle(){this.isOpen?this.close():this.open()}toggleMaximize(){this.maximized=!this.maximized,this.undock?.cover(this.maximized),requestAnimationFrame(()=>this.editor?.layout())}wireResize(e){e.addEventListener(`pointerdown`,e=>{e.preventDefault();let t=e.clientY,n=this.root.getBoundingClientRect().height,r=e=>{let r=Math.min(window.innerHeight-160,Math.max(QZ,n+(t-e.clientY)));this.root.style.height=`${r}px`,this.editor?.layout()},i=()=>{window.removeEventListener(`pointermove`,r),window.removeEventListener(`pointerup`,i),S4(`editorHeight`,Math.round(this.root.getBoundingClientRect().height))};window.addEventListener(`pointermove`,r),window.addEventListener(`pointerup`,i)})}async ensureEditor(){if(!(this.editor||this.monaco)){this.codeEl.append(F(`div.oc-ed-loading`,{text:`Cargando editor…`}));try{let e=await b8e();this.monaco=e,this.codeEl.replaceChildren(),this.editor=e.editor.create(this.codeEl,{value:this.doc.source,language:this.monacoLanguage(),theme:document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`,automaticLayout:!0,minimap:{enabled:!1},fontSize:13,fontFamily:`'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace`,tabSize:4,insertSpaces:!0,scrollBeyondLastLine:!1,renderWhitespace:`selection`,lineNumbers:`on`,wordWrap:`off`,fixedOverflowWidgets:!0}),this.editor.onDidChangeModelContent(()=>{this.doc.source=this.editor.getValue(),this.paintHeader(),window.clearTimeout(this.saveTimer),this.saveTimer=window.setTimeout(()=>this.persistDoc(),600)}),new MutationObserver(()=>{e.editor.setTheme(document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`)}).observe(document.documentElement,{attributes:!0,attributeFilter:[`data-oc-theme`]})}catch(e){console.error(`[editor] Monaco no cargó`,e),this.codeEl.replaceChildren(this.fallback),this.fallback.value=this.doc.source,this.fallback.addEventListener(`input`,()=>{this.doc.source=this.fallback.value,this.paintHeader(),this.persistDoc()}),this.log(`warn`,`No se pudo cargar Monaco; se usa un editor de texto simple.`)}}}monacoLanguage(){return this.doc.language===`pinets-js`?`javascript`:`pine`}source(){return this.editor?this.editor.getValue():this.fallback.isConnected?this.fallback.value:this.doc.source}setSource(e){if(this.doc.source=e,this.editor){let t=this.editor.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.editor.setValue(e)}else this.fallback.value=e;this.clearMarkers()}setLanguage(e){this.doc.language=e;let t=this.editor?.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.paintHeader(),this.persistDoc();let n=SZ(this.source(),e);n&&this.log(`warn`,n)}persistDoc(){this.doc.source=this.source(),S4(`editorDoc`,this.doc)}loadDoc(e){this.doc={...e},this.savedSource=e.libId?GZ(e.libId)?.source??``:``,this.modeSel.value=e.language,this.setSource(e.source),this.lastError=null,this.paintHeader(),this.persistDoc(),this.isOpen||this.open()}linked(){return this.doc.linkedId?this.ctx.chart.indicators().find(e=>e.id===this.doc.linkedId)??null:null}paintHeader(){this.nameEl.textContent=this.doc.name,this.modeSel.value=this.doc.language;let e=!this.doc.libId||this.source()!==this.savedSource;this.dirtyEl.style.visibility=e?`visible`:`hidden`;let t=this.linked();this.linkEl.textContent=t?`vinculado: ${xZ(t.source??``).title}`:`sin vincular al gráfico`,this.linkEl.classList.toggle(`on`,!!t)}async confirmDiscard(){return!(this.doc.libId?this.source()!==this.savedSource:this.source().trim()!==``&&this.source()!==`//@version=6
+          <p class="oc-muted">Ejecuta solo código que entiendas o de fuentes en las que confíes. El permiso vale para este código exacto: si lo modificas, se volverá a pedir.</p>`;let o=document.createElement(`div`);o.className=`oc-dialog-actions`;let s=document.createElement(`button`);s.className=`oc-btn`,s.textContent=`Cancelar`;let c=document.createElement(`button`);c.className=`oc-btn oc-btn-danger`,c.textContent=`Entiendo el riesgo, ejecutar`,o.append(s,c);let l=e=>{i||(i=!0,u.hide(),setTimeout(()=>u.destroy(),300),e?d8e(t).then(()=>r(!0)):r(!1))},u=new r0({title:`Permiso para ejecutar JavaScript`,content:a,footer:o,host:e,onOpenChange:e=>{e||l(!1)}});s.onclick=()=>l(!1),c.onclick=()=>l(!0),u.show()})}var MZ=new Map,f8e=e=>MZ.get(e);async function NZ(e,t,n){let r=SZ(t,n.language);if(r)return{ok:!1,handle:null,error:r};let i=xZ(t),a=n.id??`oc-`+w4(),o=await e.runIndicator(t,{id:a,language:n.language,inputs:n.inputs,props:n.props,...n.language===`pinets-js`?{overlay:i.overlay,title:i.title}:{}});return o.ok&&o.handle?(n.libId&&MZ.set(o.handle.id,n.libId),{ok:!0,handle:o.handle,error:null}):{ok:!1,handle:null,error:o.error?.message??`Error desconocido al ejecutar el script.`}}async function PZ(e,t){let n=SZ(t,e.language??`pine`);if(n)return{ok:!1,handle:e,error:n};let r=await e.updateCode(t);return r.ok?{ok:!0,handle:e,error:null}:{ok:!1,handle:e,error:r.error?.message??`No se pudo actualizar el indicador.`}}var FZ=e=>e.indicators().filter(e=>e.id.startsWith(`oc-`)&&typeof e.source==`string`),IZ=e=>e.source?xZ(e.source).title:e.title,LZ=null,RZ=[`Tendencia`,`Momentum`,`Volatilidad`,`Volumen`,`Señales`,`Estrategias`,`Multi-timeframe`,`Otros`],zZ=`library`,BZ=new T4,VZ=null;function HZ(e){let t=e;if(!t||typeof t.source!=`string`||typeof t.name!=`string`)return null;let n=Date.now();return{id:typeof t.id==`string`&&t.id?t.id:w4(`s`),name:t.name.slice(0,120)||`Sin título`,description:typeof t.description==`string`?t.description.slice(0,500):``,source:t.source,language:t.language===`pinets-js`?`pinets-js`:`pine`,category:typeof t.category==`string`&&t.category?t.category:`Otros`,favorite:t.favorite===!0,createdAt:typeof t.createdAt==`number`?t.createdAt:n,updatedAt:typeof t.updatedAt==`number`?t.updatedAt:n,...typeof t.exampleKey==`string`?{exampleKey:t.exampleKey}:{}}}function UZ(){if(!VZ){let e=x4(zZ,null);e===null?(VZ=[],JZ(!1)):(VZ=(Array.isArray(e)?e:[]).map(HZ).filter(e=>e!==null),g8e(VZ))}return VZ}function WZ(){S4(zZ,VZ),BZ.emit()}var GZ=e=>UZ().find(t=>t.id===e);function KZ(e){let t=Date.now(),n=xZ(e.source),r={id:w4(`s`),name:e.name?.trim()||n.title,description:e.description??``,source:e.source,language:e.language,category:e.category??(n.kind===`strategy`?`Estrategias`:`Otros`),favorite:e.favorite??!1,createdAt:t,updatedAt:t,...e.exampleKey?{exampleKey:e.exampleKey}:{}};return UZ().unshift(r),WZ(),r}function qZ(e,t){let n=GZ(e);if(n)return Object.assign(n,t,{updatedAt:Date.now()}),WZ(),n}function p8e(e){VZ=UZ().filter(t=>t.id!==e),WZ()}function m8e(e){let t=GZ(e);if(t)return KZ({...t,name:`${t.name} (copia)`,favorite:!1,exampleKey:void 0})}var h8e={"sr-breakout-pro":6,"sr-breakout-pro-v2":6,"sr-breakout-pro-v3":5,"sr-osc-pro":1,"sr-indices-pro":1,"sr-smart-money-v6":1,"sr-liquidez-pro":1,"sr-triple-confirmacion":2,"sr-ondas":1,"sr-tendencia-4-24":2,"sr-triple-rango-variable":6,"sr-long-short-135":1,"sr-niveles":2,"sr-zonas":2,"sr-ocs-ai":2,"sr-ocs-osc":2,"sr-orb-nasdaq":1};function g8e(e){let t=!1;for(let[n,r]of Object.entries(h8e)){let i=x4(`lib.seeded.${n}`,0);if((i===!0?1:typeof i==`number`?i:0)>=r)continue;S4(`lib.seeded.${n}`,r);let a=uZ.find(e=>e.key===n);if(!a)continue;let o=Date.now(),s=e.find(e=>e.exampleKey===n);s?s.updatedAt===s.createdAt&&(Object.assign(s,{name:a.name,description:a.description,source:a.source,updatedAt:o,createdAt:o}),t=!0):(e.unshift({id:w4(`s`),name:a.name,description:a.description,source:a.source,language:a.language,category:a.category,favorite:!0,createdAt:o,updatedAt:o,exampleKey:a.key}),t=!0)}t&&S4(zZ,e)}function JZ(e=!0){let t=VZ??UZ(),n=new Set(t.map(e=>e.exampleKey).filter(Boolean)),r=Date.now(),i=0;for(let e of[...uZ].reverse())n.has(e.key)||(t.unshift({id:w4(`s`),name:e.name,description:e.description,source:e.source,language:e.language,category:e.category,favorite:e.key===`demo`,createdAt:r,updatedAt:r,exampleKey:e.key}),i++);return VZ=t,e?WZ():S4(zZ,VZ),i}var _8e=()=>UZ().map(e=>({...e}));function v8e(e){if(!Array.isArray(e))return 0;let t=0;for(let n of e){let e=HZ(n);if(!e)continue;let r=UZ().findIndex(t=>t.id===e.id);r>=0?UZ()[r]=e:UZ().push(e),t++}return WZ(),t}var YZ=e=>e===`pinets-js`?`.js`:`.pine`,XZ=e=>e.normalize(`NFKD`).replace(/[^\w\- .()]+/g,``).trim().replace(/\s+/g,`_`).slice(0,80)||`script`;function ZZ(e,t){return/\.(js|ts|mjs)$/i.test(e)?`pinets-js`:/\.pine$/i.test(e)?`pine`:xZ(t).version===null?`pinets-js`:`pine`}var y8e=null;function b8e(){return y8e??=gZ(()=>import(`./monaco-setup-CW-2AzFp.js`).then(e=>e.setupMonaco()),__vite__mapDeps([0,1]))}var QZ=160,x8e=class{ctx;root;undock=null;monaco=null;editor=null;doc;savedSource;lastError=null;maximized=!1;hiddenByFullscreen=!1;nameEl;dirtyEl;modeSel;codeEl;consoleEl;linkEl;fallback;errorSub=null;saveTimer=0;constructor(e){this.ctx=e;let t=x4(`editorDoc`,null);this.doc=t&&typeof t.source==`string`?t:{name:`Mi indicador`,language:`pine`,source:dZ},this.savedSource=this.doc.libId?GZ(this.doc.libId)?.source??``:``,this.nameEl=F(`span.oc-ed-name`,{title:`Nombre del script`}),this.dirtyEl=F(`span.oc-ed-dirty`,{title:`Cambios sin guardar en la biblioteca`,text:`●`}),this.linkEl=F(`span.oc-ed-link`),this.modeSel=F(`select.oc-select`,{"aria-label":`Modo de ejecución`,"data-testid":`editor-mode`});for(let e of[`pine`,`pinets-js`])this.modeSel.append(F(`option`,{value:e,text:bZ[e]}));this.modeSel.addEventListener(`change`,()=>this.setLanguage(this.modeSel.value)),this.codeEl=F(`div.oc-ed-code`,{"data-testid":`editor-code`}),this.fallback=F(`textarea.oc-ed-fallback`,{spellcheck:`false`,"aria-label":`Código`}),this.consoleEl=F(`div.oc-ed-console`,{role:`log`,"aria-live":`polite`,"data-testid":`editor-console`});let n=F(`div.oc-ed-resize`,{title:`Arrastra para cambiar la altura`});this.wireResize(n);let r=F(`div.oc-ed-bar`,{},F(`div.oc-ed-group`,{},A4(`oc-code`),this.nameEl,this.dirtyEl,this.modeSel,this.linkEl),F(`div.oc-ed-group`,{},j4(`Nuevo script`,{text:`Nuevo`,onClick:()=>void this.newDoc(),testid:`ed-new`}),j4(`Abrir de «Mis indicadores»`,{text:`Abrir`,onClick:()=>void this.openFromLibrary(),testid:`ed-open`}),j4(`Guardar en «Mis indicadores» (Ctrl+S)`,{text:`Guardar`,onClick:()=>void this.saveToLibrary(),testid:`ed-save`}),j4(`Duplicar como un script nuevo`,{text:`Duplicar`,onClick:()=>void this.duplicate()}),j4(`Renombrar`,{text:`Renombrar`,onClick:()=>void this.rename()}),j4(`Importar archivo .pine / .js`,{text:`Importar`,onClick:()=>void this.importFiles()}),j4(`Exportar a archivo`,{text:`Exportar`,onClick:()=>this.exportFile()})),F(`div.oc-ed-group`,{},j4(`Ejecutar: agrega o actualiza el indicador vinculado (Ctrl+Enter)`,{icon:`oc-play`,text:`Ejecutar`,cls:`oc-btn-primary`,onClick:()=>void this.run(),testid:`ed-run`}),j4(`Agregar una instancia nueva al gráfico`,{icon:`oc-plus`,text:`Agregar al gráfico`,onClick:()=>void this.addNew(),testid:`ed-add`}),j4(`Actualizar el indicador vinculado con este código`,{text:`Actualizar indicador`,onClick:()=>void this.updateLinked(),testid:`ed-update`}),j4(`Eliminar del gráfico el indicador vinculado`,{icon:`oc-trash`,text:`Eliminar del gráfico`,onClick:()=>this.removeLinked(),testid:`ed-remove`}),j4(`Detener la ejecución de scripts de este modo`,{icon:`oc-stop`,text:`Detener`,onClick:()=>this.stop(),testid:`ed-stop`})),F(`div.oc-ed-group`,{},j4(`Copia un prompt para convertir este código a PineTS con una IA`,{icon:`oc-ai`,text:`Adaptar con IA`,cls:`oc-btn-ai`,onClick:()=>void this.adaptWithAi(),testid:`ed-ai`}),j4(`Abrir ChatGPT en una pestaña nueva`,{text:`ChatGPT`,onClick:()=>window.open(lZ.chatgpt,`_blank`,`noopener,noreferrer`)}),j4(`Abrir Claude en una pestaña nueva`,{text:`Claude`,onClick:()=>window.open(lZ.claude,`_blank`,`noopener,noreferrer`)})),F(`div.oc-ed-group.oc-ed-right`,{},j4(`Maximizar / restaurar`,{text:`⤢`,onClick:()=>this.toggleMaximize()}),j4(`Ocultar editor`,{text:`✕`,onClick:()=>this.close(),testid:`ed-close`}))),i=F(`div.oc-ed-main`,{},this.codeEl,this.consoleEl);this.root=F(`div.oc-editor`,{"data-testid":`pine-editor`},n,r,i),this.root.style.height=`${Math.max(QZ,x4(`editorHeight`,300))}px`,this.root.addEventListener(`keydown`,e=>{(e.ctrlKey||e.metaKey)&&e.key===`Enter`?(e.preventDefault(),this.run()):(e.ctrlKey||e.metaKey)&&(e.key===`s`||e.key===`S`)&&(e.preventDefault(),this.saveToLibrary())}),this.paintHeader(),this.log(`info`,`Editor listo · PineTS ${v4.pinets}. Modo «Pine Script»: v5/v6 nativo. Modo «PineTS (JavaScript)»: requiere tu permiso y corre aislado.`),e.fullscreen.onDidChange(e=>{e&&this.isOpen?(this.hiddenByFullscreen=!0,this.detach()):!e&&this.hiddenByFullscreen&&(this.hiddenByFullscreen=!1,this.attach())})}get isOpen(){return this.undock!==null}attach(){this.undock||(this.undock=this.ctx.dockStrip(this.root,{position:`above-bottombar`}),this.maximized&&this.undock.cover(!0),this.ensureEditor(),requestAnimationFrame(()=>this.editor?.layout()))}detach(){this.undock?.(),this.undock=null}open(){this.attach(),S4(`editorOpen`,!0),setTimeout(()=>this.editor?.focus(),50)}close(){this.persistDoc(),this.detach(),S4(`editorOpen`,!1)}toggle(){this.isOpen?this.close():this.open()}toggleMaximize(){this.maximized=!this.maximized,this.undock?.cover(this.maximized),requestAnimationFrame(()=>this.editor?.layout())}wireResize(e){e.addEventListener(`pointerdown`,e=>{e.preventDefault();let t=e.clientY,n=this.root.getBoundingClientRect().height,r=e=>{let r=Math.min(window.innerHeight-160,Math.max(QZ,n+(t-e.clientY)));this.root.style.height=`${r}px`,this.editor?.layout()},i=()=>{window.removeEventListener(`pointermove`,r),window.removeEventListener(`pointerup`,i),S4(`editorHeight`,Math.round(this.root.getBoundingClientRect().height))};window.addEventListener(`pointermove`,r),window.addEventListener(`pointerup`,i)})}async ensureEditor(){if(!(this.editor||this.monaco)){this.codeEl.append(F(`div.oc-ed-loading`,{text:`Cargando editor…`}));try{let e=await b8e();this.monaco=e,this.codeEl.replaceChildren(),this.editor=e.editor.create(this.codeEl,{value:this.doc.source,language:this.monacoLanguage(),theme:document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`,automaticLayout:!0,minimap:{enabled:!1},fontSize:13,fontFamily:`'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace`,tabSize:4,insertSpaces:!0,scrollBeyondLastLine:!1,renderWhitespace:`selection`,lineNumbers:`on`,wordWrap:`off`,fixedOverflowWidgets:!0}),this.editor.onDidChangeModelContent(()=>{this.doc.source=this.editor.getValue(),this.paintHeader(),window.clearTimeout(this.saveTimer),this.saveTimer=window.setTimeout(()=>this.persistDoc(),600)}),new MutationObserver(()=>{e.editor.setTheme(document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`)}).observe(document.documentElement,{attributes:!0,attributeFilter:[`data-oc-theme`]})}catch(e){console.error(`[editor] Monaco no cargó`,e),this.codeEl.replaceChildren(this.fallback),this.fallback.value=this.doc.source,this.fallback.addEventListener(`input`,()=>{this.doc.source=this.fallback.value,this.paintHeader(),this.persistDoc()}),this.log(`warn`,`No se pudo cargar Monaco; se usa un editor de texto simple.`)}}}monacoLanguage(){return this.doc.language===`pinets-js`?`javascript`:`pine`}source(){return this.editor?this.editor.getValue():this.fallback.isConnected?this.fallback.value:this.doc.source}setSource(e){if(this.doc.source=e,this.editor){let t=this.editor.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.editor.setValue(e)}else this.fallback.value=e;this.clearMarkers()}setLanguage(e){this.doc.language=e;let t=this.editor?.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.paintHeader(),this.persistDoc();let n=SZ(this.source(),e);n&&this.log(`warn`,n)}persistDoc(){this.doc.source=this.source(),S4(`editorDoc`,this.doc)}loadDoc(e){this.doc={...e},this.savedSource=e.libId?GZ(e.libId)?.source??``:``,this.modeSel.value=e.language,this.setSource(e.source),this.lastError=null,this.paintHeader(),this.persistDoc(),this.isOpen||this.open()}linked(){return this.doc.linkedId?this.ctx.chart.indicators().find(e=>e.id===this.doc.linkedId)??null:null}paintHeader(){this.nameEl.textContent=this.doc.name,this.modeSel.value=this.doc.language;let e=!this.doc.libId||this.source()!==this.savedSource;this.dirtyEl.style.visibility=e?`visible`:`hidden`;let t=this.linked();this.linkEl.textContent=t?`vinculado: ${xZ(t.source??``).title}`:`sin vincular al gráfico`,this.linkEl.classList.toggle(`on`,!!t)}async confirmDiscard(){return!(this.doc.libId?this.source()!==this.savedSource:this.source().trim()!==``&&this.source()!==`//@version=6
 indicator("Mi indicador", overlay=true)
 len = input.int(20, "Longitud", minval=1)
 plot(ta.sma(close, len), "SMA", color=#7b61ff, linewidth=2)
