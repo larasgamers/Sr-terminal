@@ -93,11 +93,12 @@
     return { state: state, open: tr, score: score[n - 1] || 0 };
   }
 
-  var T, C = { on: false, mkt: 'btc', tf: '60', sens: 'med', riesgo: 1, lev: 50, levSet50: true, tg: true }, S = { hechas: {}, meta: {}, tpNotif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
+  var T, C = { on: false, mkt: 'btc', tf: '60', sens: 'med', riesgo: 1, lev: 50, levSet50: true, tg: true, foto: true }, S = { hechas: {}, meta: {}, tpNotif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
   var lee = function (k, o) { try { Object.assign(o, JSON.parse(localStorage.getItem(k))); } catch (e) {} };
   var pon = function (k, o) { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
   lee('sr.ocsbot', C); lee('sr.ocsbot.estado', S);
   if (!C.levSet50) { C.lev = 50; C.levSet50 = true; pon('sr.ocsbot', C); }
+  if (C.foto === undefined) { C.foto = true; pon('sr.ocsbot', C); }
   if (!S.meta) S.meta = {}; if (!S.tpNotif) S.tpNotif = {};
   var dec = function (p) { return p >= 1000 ? 2 : p >= 10 ? 3 : p >= 1 ? 4 : 5; };
   var fp = function (p) { return Number(p).toFixed(dec(Math.abs(p))); };
@@ -118,6 +119,108 @@
       var j = await r.json().catch(function () { return {}; });
       return j && j.sent ? { ok: true } : { ok: false, why: 'El Worker no confirmó envío (revisa TEST_KEY / TG_TOKEN)' };
     } catch (e) { return { ok: false, why: 'Error de red: ' + (e && e.message || e) }; }
+  }
+
+  async function enviaFotoTelegram(blob, caption, forzar) {
+    if ((!C.tg || !C.foto) && !forzar) return { ok: false };
+    if (!blob) return { ok: false, why: 'Sin imagen' };
+    try {
+      var tgCfg = JSON.parse(localStorage.getItem('oc.trade.tgShare') || '{}');
+      var url = (tgCfg.workerUrl || DEFAULT_WORKER).replace(/\/+$/, ''), key = (tgCfg.key || '').trim();
+      if (!key) return { ok: false, why: 'Falta TEST_KEY' };
+      var fd = new FormData();
+      fd.append('photo', blob, 'sr-ocs-signal.png');
+      fd.append('caption', String(caption || '').slice(0, 1000));
+      var r = await fetch(url + '/relay-photo?k=' + encodeURIComponent(key), { method: 'POST', body: fd });
+      if (!r.ok) return { ok: false, why: 'Worker photo HTTP ' + r.status };
+      var j = await r.json().catch(function () { return {}; });
+      return j && j.sent ? { ok: true } : { ok: false, why: 'No se pudo enviar la captura' };
+    } catch (e) { return { ok: false, why: String(e && e.message || e) }; }
+  }
+
+  function capturaCanvasVivo() {
+    try {
+      var root = document.querySelector('.vela-ws-main') || document.getElementById('app');
+      if (!root) return null;
+      var canvases = Array.prototype.slice.call(root.querySelectorAll('canvas')).filter(function (cv) {
+        var r = cv.getBoundingClientRect();
+        return r.width > 80 && r.height > 40 && cv.width > 0 && cv.height > 0;
+      });
+      if (!canvases.length) return null;
+      var rr = root.getBoundingClientRect(), W = Math.round(rr.width), H = Math.round(rr.height);
+      if (W < 100 || H < 100) return null;
+      var out = document.createElement('canvas');
+      out.width = W; out.height = H;
+      var g = out.getContext('2d');
+      g.fillStyle = getComputedStyle(document.body).backgroundColor || '#071413';
+      g.fillRect(0, 0, W, H);
+      canvases.forEach(function (cv) {
+        var b = cv.getBoundingClientRect();
+        g.drawImage(cv, b.left - rr.left, b.top - rr.top, b.width, b.height);
+      });
+      return new Promise(function (res) { out.toBlob(function (bl) { res(bl); }, 'image/png'); });
+    } catch (e) { return null; }
+  }
+
+  function dibujaTarjetaGrafico(sym, sig, velas) {
+    try {
+      var list = (velas || []).slice(-90);
+      if (list.length < 10) return null;
+      var W = 1200, H = 680, cv = document.createElement('canvas');
+      cv.width = W; cv.height = H;
+      var g = cv.getContext('2d');
+      g.fillStyle = '#071413'; g.fillRect(0, 0, W, H);
+      var padL = 28, padR = 175, padT = 66, padB = 34, cw = W - padL - padR, ch = H - padT - padB;
+      var lo = Infinity, hi = -Infinity;
+      list.forEach(function (k) { if (k.low < lo) lo = k.low; if (k.high > hi) hi = k.high; });
+      if (sig) {
+        [sig.entry, sig.sl0].concat(sig.tp || []).forEach(function (v) {
+          if (v != null && isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+        });
+      }
+      var mg = (hi - lo) * 0.08 || 1; lo -= mg; hi += mg;
+      var Y = function (p) { return padT + (hi - p) / (hi - lo) * ch; };
+      var bw = cw / list.length, X = function (i) { return padL + i * bw + bw * 0.5; };
+      g.strokeStyle = 'rgba(255,255,255,0.06)'; g.lineWidth = 1;
+      for (var r = 0; r <= 4; r++) { var yy = padT + ch * r / 4; g.beginPath(); g.moveTo(padL, yy); g.lineTo(W - padR, yy); g.stroke(); }
+      list.forEach(function (k, i) {
+        var up = k.close >= k.open, col = up ? '#1fc69b' : '#f04f5d';
+        g.strokeStyle = g.fillStyle = col; g.lineWidth = Math.max(1, bw * 0.14);
+        g.beginPath(); g.moveTo(X(i), Y(k.high)); g.lineTo(X(i), Y(k.low)); g.stroke();
+        var t = Y(Math.max(k.open, k.close)), b = Y(Math.min(k.open, k.close));
+        g.fillRect(X(i) - bw * 0.32, t, Math.max(2, bw * 0.64), Math.max(2, b - t));
+      });
+      var clean = String(sym || '').replace(/^[A-Z]+:/, '');
+      g.font = '700 24px Montserrat, Inter, sans-serif'; g.fillStyle = '#ffffff';
+      g.fillText('SR OCS AI · ' + clean + ' · ' + TF_TXT[C.tf] + (sig ? (sig.dir > 0 ? ' · LARGO ' : ' · CORTO ') + C.lev + 'x' : ''), padL, 40);
+      if (sig) {
+        var hline = function (px, col, txt, dash) {
+          if (px == null || !isFinite(px)) return;
+          var y = Y(px);
+          g.save(); g.strokeStyle = col; g.lineWidth = 2; g.setLineDash(dash || []);
+          g.beginPath(); g.moveTo(padL, y); g.lineTo(W - padR, y); g.stroke();
+          g.setLineDash([]); g.fillStyle = col; g.fillRect(W - padR + 6, y - 12, padR - 14, 24);
+          g.fillStyle = '#ffffff'; g.font = '600 13px monospace'; g.fillText(txt + ' ' + fp(px), W - padR + 12, y + 4);
+          g.restore();
+        };
+        hline(sig.entry, sig.dir > 0 ? '#00c853' : '#ff5722', 'ENT');
+        hline(sig.sl0, '#ef5350', 'SL', [6, 4]);
+        (sig.tp || []).forEach(function (tp, k) { hline(tp, sig.dir > 0 ? '#42a5f5' : '#f06292', 'T' + (k + 1), [3, 3]); });
+      }
+      return new Promise(function (res) { cv.toBlob(function (bl) { res(bl); }, 'image/png'); });
+    } catch (e) { return null; }
+  }
+
+  async function capturaParaSenal(sym, sig, velas) {
+    var actual = '';
+    try { actual = T && T.simbolo ? String(T.simbolo()) : ''; } catch (e) {}
+    if (actual && actual.toUpperCase().indexOf(String(sym || '').replace(/^[A-Z]+:/, '').toUpperCase()) >= 0) {
+      var vivo = await capturaCanvasVivo();
+      if (vivo) return vivo;
+    }
+    var card = await dibujaTarjetaGrafico(sym, sig, velas);
+    if (card) return card;
+    return await capturaCanvasVivo();
   }
 
   function msgSRSignal(sym, sig) {
@@ -162,8 +265,10 @@
       if (nuevo > prev) {
         S.tpNotif[p.id] = nuevo; pon('sr.ocsbot.estado', S);
         var hitPx = meta.tps[nuevo - 1];
+        var txtTp = msgTP(p.symbol, meta, nuevo, hitPx);
         T.avisa('OCS AI T' + nuevo + ' cobrado en ' + p.symbol.replace('BINANCE:', '') + ' @ ' + fp(hitPx));
-        enviaTelegram(msgTP(p.symbol, meta, nuevo, hitPx));
+        enviaTelegram(txtTp);
+        if (C.foto) { capturaParaSenal(p.symbol, { dir: meta.dir, entry: meta.entry, sl0: p.sl || meta.entry, tp: meta.tps }, null).then(function (bl) { if (bl) enviaFotoTelegram(bl, '📸 ' + txtTp.split('\n')[0]); }); }
       }
     });
     // Si una posición de OCS se cerró por último TP en historial, avisar si aún no se envió
@@ -212,6 +317,10 @@
               T.avisa('OCS AI ' + (res.open.dir > 0 ? 'LARGO' : 'CORTO') + ' en ' + sym.replace('BINANCE:', '') + ' (' + TF_TXT[C.tf] + ')');
               var tgRes = await enviaTelegram(msgSRSignal(sym, res.open));
               if (!tgRes.ok && C.tg) T.avisa('OCS AI Telegram: ' + tgRes.why);
+              if (C.foto && C.tg) {
+                var blob = await capturaParaSenal(sym, res.open, cerradas);
+                if (blob) await enviaFotoTelegram(blob, '📸 SR OCS AI · ' + sym.replace('BINANCE:', '') + ' ' + TF_TXT[C.tf] + ' · ' + (res.open.dir > 0 ? 'LARGO' : 'CORTO') + ' ' + C.lev + 'x @ ' + fp(res.open.entry));
+              }
             }
           }
         } catch (e) {}
@@ -255,14 +364,22 @@
     cb.onchange = function () { C.tg = cb.checked; pon('sr.ocsbot', C); };
     ck.append(cb, el('span', '', 'Reenviar señales y TPs (T1–T5) al canal de Telegram (SRSignal)'));
 
+    var ckF = el('label', 'oc-check'), cbF = el('input'); cbF.type = 'checkbox'; cbF.checked = !!C.foto;
+    cbF.onchange = function () { C.foto = cbF.checked; pon('sr.ocsbot', C); };
+    ckF.append(cbF, el('span', '', 'Adjuntar captura de pantalla del gráfico en cada señal'));
+
     ui.b = el('button', 'oc-btn oc-btn-primary sr-send'); ui.b.type = 'button';
     ui.b.onclick = function () { C.on = !C.on; pon('sr.ocsbot', C); di(C.on ? 'Activado · revisando pares…' : 'En pausa'); if (C.on) revisa(); };
     var rowBtns = el('div', 'sr-two');
     var bTest = el('button', 'oc-btn', 'Probar Telegram OCS'); bTest.type = 'button';
     bTest.onclick = async function () {
-      di('Probando envío al canal…');
-      var r = await enviaTelegram('✅ SR OCS AI conectado con tu canal de Telegram (Solo BTC · ' + TF_TXT[C.tf] + ').', true);
-      di(r.ok ? '✅ Mensaje de prueba enviado al canal' : '❌ ' + r.why);
+      di('Probando envío y captura al canal…');
+      var r = await enviaTelegram('✅ SR OCS AI conectado con tu canal de Telegram (Solo BTC · ' + TF_TXT[C.tf] + ' · ' + C.lev + 'x).', true);
+      if (r.ok && C.foto) {
+        var bl = await capturaCanvasVivo();
+        if (bl) await enviaFotoTelegram(bl, '📸 Captura de prueba · SR Terminal Pro (OCS AI)', true);
+      }
+      di(r.ok ? '✅ Texto y captura de prueba enviados al canal' : '❌ ' + r.why);
     };
     var bResend = el('button', 'oc-btn', 'Enviar abierta al canal'); bResend.type = 'button';
     bResend.onclick = async function () {
@@ -271,14 +388,18 @@
       var meta = S.meta[pos.id] || { symbol: pos.symbol, dir: pos.side, entry: pos.entry, tps: (pos.tps && pos.tps.length) ? pos.tps : [pos.tp || pos.entry] };
       var tps = meta.tps.slice(); while (tps.length < 5) tps.push(tps[tps.length - 1]);
       var sig = { dir: pos.side, entry: pos.entry, sl0: pos.sl || pos.entry, tp: tps, score: 60 };
-      di('Enviando posición abierta al canal…');
+      di('Enviando señal abierta + captura al canal…');
       var r = await enviaTelegram(msgSRSignal(pos.symbol, sig), true);
-      di(r.ok ? '✅ Señal abierta enviada al canal' : '❌ ' + r.why);
+      if (r.ok && C.foto) {
+        var bl = await capturaParaSenal(pos.symbol, sig, null);
+        if (bl) await enviaFotoTelegram(bl, '📸 SR OCS AI · ' + pos.symbol.replace('BINANCE:', '') + ' ' + TF_TXT[C.tf] + ' · ' + (pos.side > 0 ? 'LARGO' : 'CORTO') + ' ' + C.lev + 'x @ ' + fp(pos.entry), true);
+      }
+      di(r.ok ? '✅ Señal abierta y captura enviadas al canal' : '❌ ' + r.why);
     };
     rowBtns.append(bTest, bResend);
     ui.t = el('div', 'oc-muted'); ui.t.setAttribute('role', 'status');
 
-    caja.append(row1, row2, row3, ck, ui.b, rowBtns, ui.t);
+    caja.append(row1, row2, row3, ck, ckF, ui.b, rowBtns, ui.t);
     nq.parentNode.insertBefore(caja, nq.nextSibling);
     pinta();
   }
