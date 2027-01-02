@@ -5631,7 +5631,525 @@ bool crossed_over = f_crossed_over()
 bool crossed_under = f_crossed_under()
 alertcondition(crossed_over, title = 'Resistance Broken', message = 'Resistance Broken')
 alertcondition(crossed_under, title = 'Support Broken', message = 'Support Broken')
-alertcondition(crossed_over or crossed_under, title = 'Support or Resistance Broken', message = 'Support or Resistance Broken')`},{key:`bigbeluga-hv`,name:`High Volume Pivot Zones (BigBeluga)`,description:`Zonas en máximos y mínimos hechos con más volumen del normal. Triángulo: rotura. Rombo: retesteo tras romper. Círculo: rebote. Mejor en 1h: probado con BTC de 2018 a 2026, en 1m, 5m y 15m sus roturas pierden más que las de SR Limpio y en 1h quedan cerca de cero después de comisiones. La zona se confirma 40 velas después. Obra de © BigBeluga, licencia CC BY-NC-SA 4.0: uso no comercial.`,category:`Multi-timeframe`,language:`pine`,source:`// This work is licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International  
+alertcondition(crossed_over or crossed_under, title = 'Support or Resistance Broken', message = 'Support or Resistance Broken')`},{key:`sr-ocs-ai`,name:`SR OCS AI Trader · Señales + Liquidity`,description:`Réplica del indicador de los directos OCS AI Trader (5m): motor de consenso multi-indicador sin repintar, triggers en 2 fases (Not Triggered → Triggered), 5 objetivos T1–T5 con ✓ Booked, Stop adaptativo (BE tras T1 y trailing tras T2), nube dinámica, Order Blocks, línea Liquidity Trailing con punto negro de giro y tabla de estadísticas.`,category:`Señales`,language:`pine`,source:`//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  SR OCS AI Trader · Réplica del sistema visual y de señales (Ocs AI ML + Liquidity Chart)
+//  Pine Script v6 · TradingView (Universal: Cripto 5m, Forex, Índices, Metales)
+//
+//  Incluye:
+//   · Motor de consenso multi-indicador (tendencia, momentum, ADX, Supertrend,
+//     volumen/VWAP, estructura y cuerpo de vela) sin repintar al cierre.
+//   · Triggers en 2 fases: "Strength Above / Weakness Below · Not Triggered"
+//     → "Triggered" al confirmar ruptura del umbral.
+//   · 5 Objetivos escalonados (T1–T5) con actualización automática "✓ Booked".
+//   · Stop adaptativo (BE tras T1 + trailing suave tras T2) y etiqueta
+//     "Stop Hit · Looking for new entry" cuando salta.
+//   · Nube dinámica de tendencia, Order Blocks (cajas azul/gris), micro-giros
+//     (▲ / ▼), coloración de velas de impulso y capa Liquidity Chart (trailing
+//     escalonado con punto negro en el cambio de sesgo).
+//   · Tabla de estadísticas (Long / Short: Total Trades, T1 Wins, T1 Win Rate).
+// ════════════════════════════════════════════════════════════════════════════
+indicator("SR OCS AI Trader · Signals + Liquidity Overlay", shorttitle = "SR OCS AI", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
+
+// ─────────────────────────────── ① MOTOR DE CONSENSO ────────────────────────
+grpM = "① Motor de consenso (OCS AI)"
+sens      = input.string("Media", "Sensibilidad de señales", options = ["Alta (más señales)", "Media", "Baja (más filtro)"], group = grpM)
+fastLen   = input.int(9,  "EMA rápida", minval = 3, group = grpM, inline = "e1")
+midLen    = input.int(21, "EMA media",  minval = 5, group = grpM, inline = "e1")
+slowLen   = input.int(50, "EMA lenta",  minval = 10, group = grpM, inline = "e2")
+atrLen    = input.int(14, "Periodo ATR", minval = 5, group = grpM, inline = "e2")
+trigBuf   = input.float(0.15, "Margen del nivel Trigger (x ATR)", minval = 0.0, step = 0.05, group = grpM)
+pendBars  = input.int(6, "Velas de validez de Not Triggered", minval = 1, maxval = 30, group = grpM)
+cooldown  = input.int(3, "Velas mínimas entre entradas", minval = 0, maxval = 30, group = grpM)
+
+// ─────────────────────────────── ② OBJETIVOS Y STOP ─────────────────────────
+grpT = "② Objetivos T1–T5 y Stop adaptativo"
+slMult    = input.float(1.6, "Stop inicial (x ATR)", minval = 0.5, step = 0.1, group = grpT)
+t1Mult    = input.float(0.75, "T1 (x riesgo)", minval = 0.2, step = 0.05, group = grpT, inline = "t1")
+t2Mult    = input.float(1.40, "T2 (x riesgo)", minval = 0.4, step = 0.10, group = grpT, inline = "t1")
+t3Mult    = input.float(2.10, "T3 (x riesgo)", minval = 0.6, step = 0.10, group = grpT, inline = "t2")
+t4Mult    = input.float(3.00, "T4 (x riesgo)", minval = 0.8, step = 0.10, group = grpT, inline = "t2")
+t5Mult    = input.float(4.00, "T5 (x riesgo)", minval = 1.0, step = 0.10, group = grpT, inline = "t3")
+beOnT1    = input.bool(true, "Mover Stop a Break-Even al tocar T1", group = grpT)
+trailOnT2 = input.bool(true, "Activar Stop adaptativo (trailing) tras T2", group = grpT)
+trailMult = input.float(1.5, "Distancia trailing adaptativo (x ATR)", minval = 0.5, step = 0.1, group = grpT)
+flipOnOpp = input.bool(false, "Cerrar y girar con señal contraria", group = grpT)
+
+// ─────────────────────────────── ③ CAPA VISUAL Y LIQUIDITY CHART ────────────
+grpV = "③ Visual y Liquidity Chart"
+showCloud   = input.bool(true, "Nube dinámica de tendencia", group = grpV)
+showLiqTr   = input.bool(true, "Liquidity Chart: línea trailing escalonada + punto negro de giro", group = grpV)
+liqAtrMult  = input.float(2.2, "Multiplicador Liquidity Trailing (x ATR)", minval = 0.8, step = 0.1, group = grpV)
+showOB      = input.bool(true, "Zonas de Order Blocks (cajas azul/gris)", group = grpV)
+obLookback  = input.int(6, "Pivote Order Blocks", minval = 3, maxval = 20, group = grpV)
+showMicro   = input.bool(true, "Marcadores micro-giro (▲ / ▼)", group = grpV)
+colorBars   = input.bool(true, "Resaltar velas de impulso (cian / magenta)", group = grpV)
+projBars    = input.int(12, "Proyectar líneas T1–T5 hacia la derecha (velas)", minval = 2, maxval = 40, group = grpV)
+showTable   = input.bool(true, "Tabla de estadísticas (estilo Ocs AI)", group = grpV)
+tablePos    = input.string("Abajo izquierda", "Posición de la tabla", options = ["Abajo izquierda", "Abajo derecha", "Arriba izquierda", "Arriba derecha"], group = grpV)
+
+// ─────────────────────────────── CÁLCULO MULTI-INDICADOR ────────────────────
+float atrVal  = ta.atr(atrLen)
+float emaFast = ta.ema(close, fastLen)
+float emaMid  = ta.ema(close, midLen)
+float emaSlow = ta.ema(close, slowLen)
+float hmaVal  = ta.hma(close, 16)
+
+// 1) Tendencia (peso ±25)
+float sTrend = (emaFast > emaMid ? 10.0 : -10.0) + (emaMid > emaSlow ? 10.0 : -10.0) + (close > hmaVal ? 5.0 : -5.0)
+
+// 2) Momentum: RSI + MACD (peso ±20)
+float rsiVal = ta.rsi(close, 14)
+[macdL, macdS, macdH] = ta.macd(close, 12, 26, 9)
+float sMom = (rsiVal > 52 ? 8.0 : rsiVal < 48 ? -8.0 : 0.0) + (rsiVal > rsiVal[1] ? 4.0 : -4.0) + (macdH > 0 ? 4.0 : -4.0) + (macdH > macdH[1] ? 4.0 : -4.0)
+
+// 3) Fuerza direccional DMI/ADX (peso ±15)
+[diPlus, diMinus, adxVal] = ta.dmi(14, 14)
+float sDmi = adxVal >= 16 ? (diPlus > diMinus ? 15.0 : -15.0) : (diPlus > diMinus ? 6.0 : -6.0)
+
+// 4) Supertrend / Nube adaptativa (peso ±15)
+[stVal, stDir] = ta.supertrend(2.0, atrLen)
+bool cloudBull = stDir < 0
+float sSt = cloudBull ? 15.0 : -15.0
+
+// 5) Volumen / VWAP (peso ±10)
+float vwapVal = ta.vwap(hlc3)
+float volSma  = ta.sma(volume, 20)
+bool  hasVol  = nz(volSma) > 0
+bool  volUp   = not hasVol or volume >= volSma * 0.95
+float sVol    = (close > vwapVal ? 6.0 : -6.0) + (volUp ? (close >= open ? 4.0 : -4.0) : 0.0)
+
+// 6) Estructura de corto plazo (peso ±10)
+float hi10 = ta.highest(high[1], 10)
+float lo10 = ta.lowest(low[1], 10)
+float mid10 = (hi10 + lo10) * 0.5
+float sStruct = close > mid10 ? 10.0 : -10.0
+
+// 7) Impulso de vela (peso ±5)
+float rng = math.max(high - low, syminfo.mintick)
+float bodyRatio = math.abs(close - open) / rng
+float sCandle = bodyRatio >= 0.45 ? (close > open ? 5.0 : -5.0) : 0.0
+
+// Score total [-100 .. +100]
+float rawScore = sTrend + sMom + sDmi + sSt + sVol + sStruct + sCandle
+float score    = ta.ema(rawScore, 2)
+
+float thPre  = sens == "Alta (más señales)" ? 38.0 : sens == "Baja (más filtro)" ? 58.0 : 48.0
+float thTrig = sens == "Alta (más señales)" ? 48.0 : sens == "Baja (más filtro)" ? 68.0 : 58.0
+
+// ─────────────────────────────── NUBE DINÁMICA Y LIQUIDITY TRAILING ─────────
+float cloudTop = math.max(emaFast, emaMid) + (cloudBull ? 0.0 : atrVal * 0.35)
+float cloudBot = math.min(emaFast, emaMid) - (cloudBull ? atrVal * 0.35 : 0.0)
+
+pCloudTop = plot(showCloud ? cloudTop : na, "Nube superior", color = color.new(cloudBull ? #26A69A : #EF5350, 82), linewidth = 1)
+pCloudBot = plot(showCloud ? cloudBot : na, "Nube inferior", color = color.new(cloudBull ? #26A69A : #EF5350, 82), linewidth = 1)
+fill(pCloudTop, pCloudBot, color = cloudBull ? color.new(#26A69A, 82) : color.new(#EF5350, 84), title = "Relleno nube tendencia")
+plot(showCloud ? emaSlow : na, "Tendencia lenta", color = color.new(emaMid >= emaSlow ? #26A69A : #EF5350, 55), linewidth = 1)
+
+// Liquidity Chart: línea trailing escalonada + punto negro en el cambio de sesgo
+[liqLine, liqDir] = ta.supertrend(liqAtrMult, atrLen)
+bool liqBull = liqDir < 0
+bool liqFlip = bar_index > 1 and liqBull != liqBull[1]
+
+plot(showLiqTr ? liqLine : na, "Liquidity Trailing", color = liqBull ? #00C853 : #EF5350, linewidth = 2, style = plot.style_stepline)
+plotshape(showLiqTr and liqFlip ? liqLine : na, "Cambio sesgo Liquidity", style = shape.circle, location = location.absolute, color = #111111, size = size.tiny)
+
+// ─────────────────────────────── ORDER BLOCKS (CAJAS AZUL / GRIS) ───────────
+float phOB = ta.pivothigh(high, obLookback, obLookback)
+float plOB = ta.pivotlow(low, obLookback, obLookback)
+var array<box>   obBoxes = array.new_box()
+var array<int>   obDirs  = array.new_int()
+
+if showOB and not na(plOB)
+    int idx = bar_index - obLookback
+    float bTop = math.max(open[obLookback], close[obLookback])
+    float bBot = low[obLookback]
+    box bx = box.new(idx, bTop, bar_index + 12, bBot, bgcolor = color.new(#42A5F5, 86), border_color = color.new(#42A5F5, 65), border_width = 1)
+    array.push(obBoxes, bx)
+    array.push(obDirs, 1)
+    if array.size(obBoxes) > 8
+        box.delete(array.shift(obBoxes))
+        array.shift(obDirs)
+
+if showOB and not na(phOB)
+    int idx = bar_index - obLookback
+    float bTop = high[obLookback]
+    float bBot = math.min(open[obLookback], close[obLookback])
+    box bx = box.new(idx, bTop, bar_index + 12, bBot, bgcolor = color.new(#78909C, 86), border_color = color.new(#78909C, 65), border_width = 1)
+    array.push(obBoxes, bx)
+    array.push(obDirs, -1)
+    if array.size(obBoxes) > 8
+        box.delete(array.shift(obBoxes))
+        array.shift(obDirs)
+
+if showOB and array.size(obBoxes) > 0
+    for i = array.size(obBoxes) - 1 to 0
+        box bx = array.get(obBoxes, i)
+        int d  = array.get(obDirs, i)
+        float bTop = box.get_top(bx)
+        float bBot = box.get_bottom(bx)
+        bool broken = d == 1 ? close < bBot : close > bTop
+        if broken
+            box.set_right(bx, bar_index)
+            box.set_bgcolor(bx, color.new(#90A4AE, 93))
+            box.set_border_color(bx, color.new(#90A4AE, 82))
+            array.remove(obBoxes, i)
+            array.remove(obDirs, i)
+        else
+            box.set_right(bx, bar_index + projBars)
+
+// ─────────────────────────────── MICRO-GIROS Y VELAS DE IMPULSO ─────────────
+bool microBull = ta.crossover(emaFast, emaMid) or (low < low[1] and close > high[1] and score > 0)
+bool microBear = ta.crossunder(emaFast, emaMid) or (high > high[1] and close < low[1] and score < 0)
+
+plotshape(showMicro and microBull, "Micro giro alcista", style = shape.triangleup, location = location.belowbar, color = color.new(#26A69A, 25), size = size.tiny)
+plotshape(showMicro and microBear, "Micro giro bajista", style = shape.triangledown, location = location.abovebar, color = color.new(#EF5350, 25), size = size.tiny)
+
+bool impulseUp = score >= thTrig and score[1] < thTrig and close > open
+bool impulseDn = score <= -thTrig and score[1] > -thTrig and close < open
+barcolor(colorBars ? (impulseUp ? #00BCD4 : impulseDn ? #E040FB : na) : na)
+
+// ─────────────────────────────── MÁQUINA DE ESTADOS: TRIGGERS, T1–T5, STOP ──
+// Estado: 0 = buscando, 1 = Not Triggered (esperando ruptura), 2 = Triggered (operación activa)
+var int   state      = 0
+var int   dir        = 0        // 1 = Long, -1 = Short
+var float trigPx     = na
+var int   pendStart  = na
+var float entryPx    = na
+var int   entryBar   = na
+var float slPx       = na
+var float sl0Px      = na
+var float t1Px       = na
+var float t2Px       = na
+var float t3Px       = na
+var float t4Px       = na
+var float t5Px       = na
+var int   hits       = 0
+var int   lastExit   = -100
+
+// Estadísticas (Long / Short)
+var int   totLong    = 0
+var int   totShort   = 0
+var int   t1WinLong  = 0
+var int   t1WinShort = 0
+var int   t5WinAll   = 0
+var float netR       = 0.0
+
+// Objetos visuales activos
+var line  lnTrig = na
+var label lbTrig = na
+var line  lnSL   = na
+var label lbSL   = na
+var line  lnT1   = na
+var line  lnT2   = na
+var line  lnT3   = na
+var line  lnT4   = na
+var line  lnT5   = na
+var label lbT1   = na
+var label lbT2   = na
+var label lbT3   = na
+var label lbT4   = na
+var label lbT5   = na
+
+// Banderas de alerta por barra
+bool evPreLong   = false
+bool evPreShort  = false
+bool evTrigLong  = false
+bool evTrigShort = false
+bool evT1Hit     = false
+bool evStopHit   = false
+
+f_clearVisuals() =>
+    line.delete(lnTrig)
+    label.delete(lbTrig)
+    line.delete(lnSL)
+    label.delete(lbSL)
+    line.delete(lnT1)
+    line.delete(lnT2)
+    line.delete(lnT3)
+    line.delete(lnT4)
+    line.delete(lnT5)
+    label.delete(lbT1)
+    label.delete(lbT2)
+    label.delete(lbT3)
+    label.delete(lbT4)
+    label.delete(lbT5)
+
+f_fmt(float v) =>
+    str.tostring(v, format.mintick)
+
+// 1) Gestión de operación ACTIVA (state == 2)
+if state == 2 and bar_index > entryBar
+    float risk = math.max(math.abs(entryPx - sl0Px), syminfo.mintick)
+    bool hitSL = dir == 1 ? low <= slPx : high >= slPx
+
+    if hitSL
+        float rExit = ((slPx - entryPx) * dir) / risk
+        netR += rExit
+        if hits >= 1
+            if dir == 1
+                t1WinLong += 1
+            else
+                t1WinShort += 1
+        // Etiqueta roja estilo directo: "Stop Hit Looking for new entry"
+        label.delete(lbSL)
+        lbSL := label.new(bar_index + 2, slPx, "Stop Hit · Looking for new entry", style = label.style_label_left, color = #EF5350, textcolor = color.white, size = size.small)
+        line.set_x2(lnSL, bar_index + 2)
+        state    := 0
+        dir      := 0
+        lastExit := bar_index
+        evStopHit := true
+    else
+        // Revisar T1–T5
+        if hits < 1 and (dir == 1 ? high >= t1Px : low <= t1Px)
+            hits := 1
+            evT1Hit := true
+            if beOnT1
+                slPx := entryPx
+        if hits < 2 and (dir == 1 ? high >= t2Px : low <= t2Px)
+            hits := 2
+        if hits < 3 and (dir == 1 ? high >= t3Px : low <= t3Px)
+            hits := 3
+        if hits < 4 and (dir == 1 ? high >= t4Px : low <= t4Px)
+            hits := 4
+        if hits < 5 and (dir == 1 ? high >= t5Px : low <= t5Px)
+            hits := 5
+            t5WinAll += 1
+            netR += t5Mult
+            if dir == 1
+                t1WinLong += 1
+            else
+                t1WinShort += 1
+            state    := 0
+            dir      := 0
+            lastExit := bar_index
+
+        // Stop adaptativo tras T2
+        if state == 2 and trailOnT2 and hits >= 2
+            float candSL = dir == 1 ? close - atrVal * trailMult : close + atrVal * trailMult
+            slPx := dir == 1 ? math.max(slPx, candSL) : math.min(slPx, candSL)
+
+        // Giro opcional por señal contraria fuerte
+        if state == 2 and flipOnOpp and ((dir == 1 and score <= -thTrig) or (dir == -1 and score >= thTrig))
+            float rExit = ((close - entryPx) * dir) / risk
+            netR += rExit
+            if hits >= 1
+                if dir == 1
+                    t1WinLong += 1
+                else
+                    t1WinShort += 1
+            state    := 0
+            dir      := 0
+            lastExit := bar_index
+
+// 2) Gestión de Trigger PENDIENTE (state == 1: Not Triggered → Triggered)
+if state == 1
+    bool expired = (bar_index - pendStart) > pendBars
+    bool invalid = (dir == 1 and score < 10) or (dir == -1 and score > -10)
+    bool triggered = (dir == 1 and close >= trigPx and score >= thPre) or (dir == -1 and close <= trigPx and score <= -thPre)
+
+    if triggered
+        state    := 2
+        entryPx  := close
+        entryBar := bar_index
+        float dist = math.max(atrVal * slMult, syminfo.mintick * 5)
+        sl0Px    := dir == 1 ? entryPx - dist : entryPx + dist
+        slPx     := sl0Px
+        t1Px     := dir == 1 ? entryPx + dist * t1Mult : entryPx - dist * t1Mult
+        t2Px     := dir == 1 ? entryPx + dist * t2Mult : entryPx - dist * t2Mult
+        t3Px     := dir == 1 ? entryPx + dist * t3Mult : entryPx - dist * t3Mult
+        t4Px     := dir == 1 ? entryPx + dist * t4Mult : entryPx - dist * t4Mult
+        t5Px     := dir == 1 ? entryPx + dist * t5Mult : entryPx - dist * t5Mult
+        hits     := 0
+        if dir == 1
+            totLong += 1
+            evTrigLong := true
+        else
+            totShort += 1
+            evTrigShort := true
+    else if expired or invalid
+        f_clearVisuals()
+        state := 0
+        dir   := 0
+
+// 3) Detección de NUEVO Trigger (state == 0)
+if state == 0 and (bar_index - lastExit) >= cooldown
+    bool wantLong  = score >= thPre and score[1] < thPre and cloudBull
+    bool wantShort = score <= -thPre and score[1] > -thPre and not cloudBull
+
+    if wantLong or wantShort
+        f_clearVisuals()
+        dir       := wantLong ? 1 : -1
+        trigPx    := wantLong ? high + atrVal * trigBuf : low - atrVal * trigBuf
+        pendStart := bar_index
+        // Si ya supera thTrig con vela fuerte, activa directamente; si no, queda en "Not Triggered"
+        bool instant = (wantLong and score >= thTrig and close > open and bodyRatio >= 0.5) or (wantShort and score <= -thTrig and close < open and bodyRatio >= 0.5)
+        if instant
+            state    := 2
+            entryPx  := close
+            entryBar := bar_index
+            trigPx   := close
+            float dist = math.max(atrVal * slMult, syminfo.mintick * 5)
+            sl0Px    := dir == 1 ? entryPx - dist : entryPx + dist
+            slPx     := sl0Px
+            t1Px     := dir == 1 ? entryPx + dist * t1Mult : entryPx - dist * t1Mult
+            t2Px     := dir == 1 ? entryPx + dist * t2Mult : entryPx - dist * t2Mult
+            t3Px     := dir == 1 ? entryPx + dist * t3Mult : entryPx - dist * t3Mult
+            t4Px     := dir == 1 ? entryPx + dist * t4Mult : entryPx - dist * t4Mult
+            t5Px     := dir == 1 ? entryPx + dist * t5Mult : entryPx - dist * t5Mult
+            hits     := 0
+            if dir == 1
+                totLong += 1
+                evTrigLong := true
+            else
+                totShort += 1
+                evTrigShort := true
+        else
+            state := 1
+            if dir == 1
+                evPreLong := true
+            else
+                evPreShort := true
+
+// ─────────────────────────────── DIBUJO EN TIEMPO REAL ──────────────────────
+if barstate.islast
+    int xEnd = bar_index + projBars
+    if state == 1
+        f_clearVisuals()
+        color cBox = dir == 1 ? color.new(#2E7D32, 18) : color.new(#E65100, 18)
+        color cLn  = dir == 1 ? #26A69A : #FF9800
+        string txt = (dir == 1 ? "▲ Strength Above " : "▼ Weakness Below ") + f_fmt(trigPx) + ",\\nNot Triggered"
+        lnTrig := line.new(pendStart, trigPx, xEnd, trigPx, color = cLn, width = 2, style = line.style_solid)
+        lbTrig := label.new(xEnd, trigPx, txt, style = label.style_label_left, color = cBox, textcolor = color.white, size = size.small)
+    else if state == 2
+        f_clearVisuals()
+        color cBox = dir == 1 ? color.new(#1B5E20, 12) : color.new(#D84315, 12)
+        color cLn  = dir == 1 ? #00C853 : #FF5722
+        color cTp  = dir == 1 ? #42A5F5 : #F06292
+        string txt = (dir == 1 ? "▲ Strength Above " : "▼ Weakness Below ") + f_fmt(entryPx) + ",\\nTriggered"
+        lnTrig := line.new(entryBar, entryPx, xEnd, entryPx, color = cLn, width = 2)
+        lbTrig := label.new(xEnd, entryPx, txt, style = label.style_label_left, color = cBox, textcolor = color.white, size = size.small)
+
+        lnSL := line.new(entryBar, slPx, xEnd, slPx, color = #EF5350, width = 2, style = line.style_dashed)
+        lbSL := label.new(xEnd, slPx, "⚠ Stop at " + f_fmt(slPx) + (slPx == entryPx ? " (BE)" : ""), style = label.style_label_left, color = color.new(#C62828, 15), textcolor = color.white, size = size.small)
+
+        lnT1 := line.new(entryBar, t1Px, xEnd, t1Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
+        lnT2 := line.new(entryBar, t2Px, xEnd, t2Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
+        lnT3 := line.new(entryBar, t3Px, xEnd, t3Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
+        lnT4 := line.new(entryBar, t4Px, xEnd, t4Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
+        lnT5 := line.new(entryBar, t5Px, xEnd, t5Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
+
+        lbT1 := label.new(xEnd, t1Px, "T1 " + f_fmt(t1Px) + (hits >= 1 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 1 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT2 := label.new(xEnd, t2Px, "T2 " + f_fmt(t2Px) + (hits >= 2 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 2 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT3 := label.new(xEnd, t3Px, "T3 " + f_fmt(t3Px) + (hits >= 3 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 3 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT4 := label.new(xEnd, t4Px, "T4 " + f_fmt(t4Px) + (hits >= 4 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 4 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT5 := label.new(xEnd, t5Px, "T5 " + f_fmt(t5Px) + (hits >= 5 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 5 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+
+// ─────────────────────────────── TABLA DE ESTADÍSTICAS ──────────────────────
+var table statTbl = na
+if showTable and barstate.islast
+    string pos = switch tablePos
+        "Abajo izquierda"  => position.bottom_left
+        "Abajo derecha"    => position.bottom_right
+        "Arriba izquierda" => position.top_left
+        => position.top_right
+    if not na(statTbl)
+        table.delete(statTbl)
+    statTbl := table.new(pos, 4, 4, bgcolor = color.new(#131722, 10), border_color = color.new(#363A45, 20), border_width = 1, frame_color = color.new(#363A45, 0), frame_width = 1)
+
+    float wrL = totLong > 0 ? (t1WinLong * 100.0 / totLong) : 0.0
+    float wrS = totShort > 0 ? (t1WinShort * 100.0 / totShort) : 0.0
+
+    table.cell(statTbl, 0, 0, "SR OCS AI v1", text_color = #B2B5BE, text_size = size.small, bgcolor = color.new(#1E222D, 0))
+    table.cell(statTbl, 1, 0, "Stats", text_color = color.white, text_size = size.small, bgcolor = color.new(#2962FF, 60))
+    table.cell(statTbl, 2, 0, "Long", text_color = #26A69A, text_size = size.small, bgcolor = color.new(#26A69A, 82))
+    table.cell(statTbl, 3, 0, "Short", text_color = #EF5350, text_size = size.small, bgcolor = color.new(#EF5350, 82))
+
+    table.cell(statTbl, 0, 1, "Score: " + str.tostring(math.round(score)), text_color = score >= 0 ? #26A69A : #EF5350, text_size = size.small)
+    table.cell(statTbl, 1, 1, "Total Trades", text_color = #D1D4DC, text_size = size.small)
+    table.cell(statTbl, 2, 1, str.tostring(totLong), text_color = color.white, text_size = size.small)
+    table.cell(statTbl, 3, 1, str.tostring(totShort), text_color = color.white, text_size = size.small)
+
+    table.cell(statTbl, 0, 2, "(With Recoveries)", text_color = #787B86, text_size = size.tiny)
+    table.cell(statTbl, 1, 2, "T1 Wins", text_color = #D1D4DC, text_size = size.small)
+    table.cell(statTbl, 2, 2, str.tostring(t1WinLong), text_color = #26A69A, text_size = size.small)
+    table.cell(statTbl, 3, 2, str.tostring(t1WinShort), text_color = #EF5350, text_size = size.small)
+
+    table.cell(statTbl, 0, 3, "Net R: " + (netR >= 0 ? "+" : "") + str.tostring(netR, "#.##") + "R", text_color = netR >= 0 ? #26A69A : #EF5350, text_size = size.small)
+    table.cell(statTbl, 1, 3, "T1 Win Rate", text_color = #D1D4DC, text_size = size.small)
+    table.cell(statTbl, 2, 3, str.tostring(wrL, "#.##") + "%", text_color = wrL >= 55 ? #26A69A : #D1D4DC, text_size = size.small)
+    table.cell(statTbl, 3, 3, str.tostring(wrS, "#.##") + "%", text_color = wrS >= 55 ? #26A69A : #D1D4DC, text_size = size.small)
+
+// ─────────────────────────────── ALERTAS ────────────────────────────────────
+alertcondition(evPreLong,   "OCS AI · Strength Above (Not Triggered)", "▲ OCS AI: Strength Above pendiente de ruptura en {{ticker}} ({{interval}})")
+alertcondition(evPreShort,  "OCS AI · Weakness Below (Not Triggered)", "▼ OCS AI: Weakness Below pendiente de ruptura en {{ticker}} ({{interval}})")
+alertcondition(evTrigLong,  "OCS AI · LONG Triggered",                 "▲ OCS AI: LONG Triggered en {{ticker}} ({{interval}}) @ {{close}}")
+alertcondition(evTrigShort, "OCS AI · SHORT Triggered",                "▼ OCS AI: SHORT Triggered en {{ticker}} ({{interval}}) @ {{close}}")
+alertcondition(evT1Hit,     "OCS AI · T1 Booked",                      "✓ OCS AI: T1 Booked en {{ticker}} ({{interval}})")
+alertcondition(evStopHit,   "OCS AI · Stop Hit",                       "⚠ OCS AI: Stop Hit · Looking for new entry en {{ticker}} ({{interval}})")
+alertcondition(liqFlip,     "OCS Liquidity · Cambio de sesgo",         "● OCS Liquidity Trailing cambió de dirección en {{ticker}} ({{interval}})")
+`},{key:`sr-ocs-osc`,name:`SR OCS Liquidity Oscillator`,description:`Oscilador del panel Liquidity Chart de OCS AI Trader: flujo alcista (verde) vs bajista (rojo) dentro de banda sombreada con niveles horizontales verdes y naranjas y cruces de cambio de flujo.`,category:`Mis indicadores`,language:`pine`,source:`//@version=6
+// ════════════════════════════════════════════════════════════════════════════
+//  SR OCS Liquidity Oscillator · Panel inferior estilo Liquidity Chart (Ocs AI)
+//  Pine Script v6 · TradingView
+//
+//  Replica el oscilador del panel derecho del directo:
+//   · Línea verde (fuerza alcista / presión de liquidez compradora)
+//   · Línea roja/naranja (presión bajista / flujo vendedor)
+//   · Banda central sombreada con niveles horizontales verdes y naranjas
+//   · Relleno suave en los cruces y marcadores de giro de flujo
+// ════════════════════════════════════════════════════════════════════════════
+indicator("SR OCS Liquidity Oscillator", shorttitle = "SR OCS Liq Osc", overlay = false, max_labels_count = 200)
+
+grpP = "① Parámetros de liquidez y flujo"
+len     = input.int(14, "Periodo base", minval = 5, group = grpP)
+smooth  = input.int(3,  "Suavizado de flujo", minval = 1, maxval = 10, group = grpP)
+hiLvl   = input.float(70.0, "Nivel superior (zona verde/naranja)", minval = 55, maxval = 95, step = 1.0, group = grpP)
+loLvl   = input.float(30.0, "Nivel inferior (zona verde/naranja)", minval = 5,  maxval = 45, step = 1.0, group = grpP)
+showX   = input.bool(true, "Marcar cruces de flujo", group = grpP)
+
+// Cálculo de presión compradora vs vendedora normalizada (0..100)
+float rsiC   = ta.rsi(close, len)
+float hiN    = ta.highest(high, len)
+float loN    = ta.lowest(low, len)
+float stochK = hiN != loN ? (close - loN) / (hiN - loN) * 100.0 : 50.0
+
+// Presión de volumen direccional (si no hay volumen, usa cuerpo de vela)
+float volSma = ta.sma(volume, len)
+float vRel   = nz(volSma) > 0 ? math.min(volume / volSma, 2.5) : 1.0
+float rng    = math.max(high - low, syminfo.mintick)
+float bullP  = ((close - low) / rng) * 100.0
+float bearP  = ((high - close) / rng) * 100.0
+
+float bullLine = ta.ema(0.50 * rsiC + 0.30 * stochK + 0.20 * ta.ema(bullP * (0.7 + 0.3 * vRel), smooth), smooth)
+float bearLine = ta.ema(0.50 * (100.0 - rsiC) + 0.30 * (100.0 - stochK) + 0.20 * ta.ema(bearP * (0.7 + 0.3 * vRel), smooth), smooth)
+
+// Niveles horizontales y banda sombreada (verde arriba / naranja abajo, igual que el directo)
+hTop1 = hline(hiLvl + 10, "Techo extremo", color = color.new(#26A69A, 45), linestyle = hline.style_solid)
+hTop2 = hline(hiLvl,      "Banda superior", color = color.new(#26A69A, 65), linestyle = hline.style_dashed)
+hMid  = hline(50,         "Equilibrio 50",  color = color.new(#78909C, 75), linestyle = hline.style_dotted)
+hBot1 = hline(loLvl,      "Banda inferior", color = color.new(#FF9800, 65), linestyle = hline.style_dashed)
+hBot2 = hline(loLvl - 10, "Suelo extremo",  color = color.new(#FF9800, 45), linestyle = hline.style_solid)
+
+fill(hTop2, hBot1, color = color.new(#90A4AE, 92), title = "Banda neutra")
+fill(hTop1, hTop2, color = color.new(#26A69A, 88), title = "Zona superior")
+fill(hBot1, hBot2, color = color.new(#FF9800, 88), title = "Zona inferior")
+
+// Líneas principales (verde y roja/naranja)
+pBull = plot(bullLine, "Flujo alcista (Verde)", color = #00C853, linewidth = 2)
+pBear = plot(bearLine, "Flujo bajista (Roja)",  color = #EF5350, linewidth = 2)
+fill(pBull, pBear, color = bullLine >= bearLine ? color.new(#00C853, 84) : color.new(#EF5350, 84), title = "Dominancia de flujo")
+
+// Cruces
+bool xUp = ta.crossover(bullLine, bearLine)
+bool xDn = ta.crossunder(bullLine, bearLine)
+
+plotshape(showX and xUp ? bullLine : na, "Cruce alcista", style = shape.circle, location = location.absolute, color = #00C853, size = size.tiny)
+plotshape(showX and xDn ? bearLine : na, "Cruce bajista", style = shape.circle, location = location.absolute, color = #EF5350, size = size.tiny)
+
+alertcondition(xUp, "OCS Liq Osc · Cruce alcista", "▲ OCS Liquidity Osc: flujo alcista cruzó al alza en {{ticker}} ({{interval}})")
+alertcondition(xDn, "OCS Liq Osc · Cruce bajista", "▼ OCS Liquidity Osc: flujo bajista cruzó al alza en {{ticker}} ({{interval}})")
+`},{key:`bigbeluga-hv`,name:`High Volume Pivot Zones (BigBeluga)`,description:`Zonas en máximos y mínimos hechos con más volumen del normal. Triángulo: rotura. Rombo: retesteo tras romper. Círculo: rebote. Mejor en 1h: probado con BTC de 2018 a 2026, en 1m, 5m y 15m sus roturas pierden más que las de SR Limpio y en 1h quedan cerca de cero después de comisiones. La zona se confirma 40 velas después. Obra de © BigBeluga, licencia CC BY-NC-SA 4.0: uso no comercial.`,category:`Multi-timeframe`,language:`pine`,source:`// This work is licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International  
 // https://creativecommons.org/licenses/by-nc-sa/4.0/
 // © BigBeluga
 // Cambio para SR Terminal: la línea de CVD y su etiqueta solo se dibujan en la última vela, para que vaya más ligero. El cálculo y las señales son los originales.
