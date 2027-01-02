@@ -75,18 +75,26 @@
     } catch (e) { return false; }
   }
 
-  function capturaCanvasVivo() {
+  async function capturaCanvasVivo() {
     try {
-      var root = document.querySelector('.vela-ws-main') || document.getElementById('app');
-      if (!root) return null;
-      var cvs = Array.prototype.slice.call(root.querySelectorAll('canvas')).filter(function (cv) { var r = cv.getBoundingClientRect(); return r.width > 80 && r.height > 40 && cv.width > 0; });
-      if (!cvs.length) return null;
-      var rr = root.getBoundingClientRect(), W = Math.round(rr.width), H = Math.round(rr.height);
-      var out = document.createElement('canvas'); out.width = W; out.height = H;
-      var g = out.getContext('2d'); g.fillStyle = getComputedStyle(document.body).backgroundColor || '#071413'; g.fillRect(0, 0, W, H);
-      cvs.forEach(function (cv) { var b = cv.getBoundingClientRect(); g.drawImage(cv, b.left - rr.left, b.top - rr.top, b.width, b.height); });
-      return new Promise(function (res) { out.toBlob(function (bl) { res(bl); }, 'image/png'); });
-    } catch (e) { return null; }
+      var ch = raiz.__ws && raiz.__ws.chart;
+      if (ch && typeof ch.screenshotCanvas === 'function') {
+        var scv = await ch.screenshotCanvas();
+        if (scv && typeof scv.toBlob === 'function') {
+          var b1 = await new Promise(function (res) { scv.toBlob(function (bl) { res(bl); }, 'image/png'); });
+          if (b1 && b1.size > 1000) return b1;
+        }
+      }
+      if (ch && typeof ch.screenshot === 'function') {
+        var url = await ch.screenshot();
+        if (typeof url === 'string' && url.indexOf('data:image') === 0) {
+          var resp = await fetch(url);
+          var b2 = await resp.blob();
+          if (b2 && b2.size > 1000) return b2;
+        }
+      }
+    } catch (e) {}
+    return null;
   }
 
   function msgSenal(sym, sig) {
