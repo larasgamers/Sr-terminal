@@ -1,0 +1,217 @@
+/* Auto-operar SR OCS AI (Español) + Reenvío a Telegram (formato SRSignal / Cornix).
+   Se monta automáticamente en el panel Operar de SR Terminal Pro debajo de Nasdaq 1H.
+   Opera con dinero simulado (window.srTrade) y reenvía al canal de Telegram usando
+   el mismo relay/TEST_KEY ya configurado en SR Terminal Pro (oc.trade.tgShare). */
+(function (raiz) {
+  'use strict';
+
+  function ema(v, n) { var o = new Array(v.length).fill(null), k = 2 / (n + 1), e = null, i, j, s; for (i = n - 1; i < v.length; i++) { if (e === null) { s = 0; for (j = i - n + 1; j <= i; j++) s += v[j]; e = s / n; } else e = v[i] * k + e * (1 - k); o[i] = e; } return o; }
+  function emaN(v, n) { var o = new Array(v.length).fill(null), k = 2 / (n + 1), e = null, cnt = 0, s = 0, i; for (i = 0; i < v.length; i++) { var x = v[i]; if (x == null) continue; if (e === null) { s += x; cnt++; if (cnt === n) { e = s / n; o[i] = e; } } else { e = x * k + e * (1 - k); o[i] = e; } } return o; }
+  function sma(v, n) { var o = new Array(v.length).fill(null), s = 0, i; for (i = 0; i < v.length; i++) { s += v[i]; if (i >= n) s -= v[i - n]; if (i >= n - 1) o[i] = s / n; } return o; }
+  function wma(v, n) { var o = new Array(v.length).fill(null), den = n * (n + 1) / 2, i, j; for (i = n - 1; i < v.length; i++) { var s = 0, ok = true; for (j = 0; j < n; j++) { var x = v[i - j]; if (x == null) { ok = false; break; } s += x * (n - j); } if (ok) o[i] = s / den; } return o; }
+  function hma(v, n) { var h = Math.max(1, Math.round(n / 2)), sq = Math.max(1, Math.round(Math.sqrt(n))), w1 = wma(v, h), w2 = wma(v, n), d = v.map(function (_, i) { return w1[i] != null && w2[i] != null ? 2 * w1[i] - w2[i] : null; }); return wma(d, sq); }
+  function rsi(v, n) { n = n || 14; var o = new Array(v.length).fill(null), g = 0, l = 0, i; for (i = 1; i < v.length; i++) { var d = v[i] - v[i - 1], u = Math.max(d, 0), w = Math.max(-d, 0); if (i <= n) { g += u; l += w; if (i === n) { g /= n; l /= n; o[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l); } } else { g = (g * (n - 1) + u) / n; l = (l * (n - 1) + w) / n; o[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l); } } return o; }
+  function atr(c, n) { n = n || 14; var o = new Array(c.length).fill(null), s = 0, a = null, i; for (i = 1; i < c.length; i++) { var tr = Math.max(c[i].high - c[i].low, Math.abs(c[i].high - c[i - 1].close), Math.abs(c[i].low - c[i - 1].close)); if (a === null) { s += tr; if (i === n) { a = s / n; o[i] = a; } } else { a = (a * (n - 1) + tr) / n; o[i] = a; } } return o; }
+  function macd(cl) { var a = ema(cl, 12), b = ema(cl, 26), m = cl.map(function (_, i) { return a[i] != null && b[i] != null ? a[i] - b[i] : null; }), s = emaN(m, 9); return { h: m.map(function (x, i) { return x != null && s[i] != null ? x - s[i] : null; }) }; }
+  function vwapD(c) { var o = [], k = null, pv = 0, vv = 0, i; for (i = 0; i < c.length; i++) { var x = c[i], d = Math.floor(x.time / 86400); if (d !== k) { k = d; pv = 0; vv = 0; } var tp = (x.high + x.low + x.close) / 3; pv += tp * (x.volume || 0); vv += (x.volume || 0); o.push(vv > 0 ? pv / vv : tp); } return o; }
+  function supertrend(c, mult, len) {
+    var n = c.length, A = atr(c, len), dir = new Array(n).fill(1), fUp = null, fDn = null, d = 1, i;
+    for (i = 0; i < n; i++) {
+      if (A[i] == null) continue;
+      var hl2 = (c[i].high + c[i].low) / 2, up = hl2 + mult * A[i], dn = hl2 - mult * A[i];
+      if (fUp == null) { fUp = up; fDn = dn; d = 1; }
+      else {
+        var pc = c[i - 1].close;
+        fUp = (up < fUp || pc > fUp) ? up : fUp;
+        fDn = (dn > fDn || pc < fDn) ? dn : fDn;
+        if (d === 1 && c[i].close < fDn) d = -1;
+        else if (d === -1 && c[i].close > fUp) d = 1;
+      }
+      dir[i] = d;
+    }
+    return { dir: dir };
+  }
+  function dmi(c, n) {
+    n = n || 14; var len = c.length, diP = new Array(len).fill(null), diM = new Array(len).fill(null), adx = new Array(len).fill(null), sTR = 0, sP = 0, sM = 0, sDX = 0, dxCnt = 0, aDX = null, i;
+    for (i = 1; i < len; i++) {
+      var tr = Math.max(c[i].high - c[i].low, Math.abs(c[i].high - c[i - 1].close), Math.abs(c[i].low - c[i - 1].close));
+      var up = c[i].high - c[i - 1].high, dn = c[i - 1].low - c[i].low, dmP = (up > dn && up > 0) ? up : 0, dmM = (dn > up && dn > 0) ? dn : 0;
+      if (i <= n) { sTR += tr; sP += dmP; sM += dmM; if (i === n) { var p = sTR > 0 ? 100 * sP / sTR : 0, m = sTR > 0 ? 100 * sM / sTR : 0; diP[i] = p; diM[i] = m; sDX += (p + m) > 0 ? 100 * Math.abs(p - m) / (p + m) : 0; dxCnt++; } }
+      else { sTR = sTR - sTR / n + tr; sP = sP - sP / n + dmP; sM = sM - sM / n + dmM; var p2 = sTR > 0 ? 100 * sP / sTR : 0, m2 = sTR > 0 ? 100 * sM / sTR : 0; diP[i] = p2; diM[i] = m2; var dx2 = (p2 + m2) > 0 ? 100 * Math.abs(p2 - m2) / (p2 + m2) : 0; if (aDX == null) { sDX += dx2; dxCnt++; if (dxCnt === n) { aDX = sDX / n; adx[i] = aDX; } } else { aDX = (aDX * (n - 1) + dx2) / n; adx[i] = aDX; } }
+    }
+    return { diP: diP, diM: diM, adx: adx };
+  }
+
+  function calculaOCS(c, sens) {
+    var n = c.length, cl = c.map(function (x) { return x.close; }), A = atr(c, 14), eF = ema(cl, 9), eM = ema(cl, 21), eS = ema(cl, 50), hm = hma(cl, 16), R = rsi(cl, 14), M = macd(cl), DM = dmi(c, 14), ST = supertrend(c, 2.0, 14), VW = vwapD(c), vols = c.map(function (x) { return x.volume || 0; }), VS = sma(vols, 20), hasVol = vols.some(function (v) { return v > 0; });
+    var raw = new Array(n).fill(0), cloudBull = new Array(n).fill(true), i, j;
+    for (i = 0; i < n; i++) {
+      if (A[i] == null || eS[i] == null || R[i] == null || M.h[i] == null) continue;
+      var x = c[i], cb = ST.dir[i] > 0; cloudBull[i] = cb;
+      var sTr = (eF[i] > eM[i] ? 10 : -10) + (eM[i] > eS[i] ? 10 : -10) + (hm[i] != null ? (x.close > hm[i] ? 5 : -5) : 0);
+      var sMo = (R[i] > 52 ? 8 : R[i] < 48 ? -8 : 0) + (R[i - 1] != null && R[i] > R[i - 1] ? 4 : -4) + (M.h[i] > 0 ? 4 : -4) + (M.h[i - 1] != null && M.h[i] > M.h[i - 1] ? 4 : -4);
+      var ad = DM.adx[i] || 0, dp = DM.diP[i] || 0, dm = DM.diM[i] || 0, sDm = ad >= 16 ? (dp > dm ? 15 : -15) : (dp > dm ? 6 : -6);
+      var sSt = cb ? 15 : -15, volUp = !hasVol || (VS[i] != null && vols[i] >= VS[i] * 0.95), sVl = (x.close > VW[i] ? 6 : -6) + (volUp ? (x.close >= x.open ? 4 : -4) : 0);
+      var hh = -Infinity, ll = Infinity; for (j = Math.max(0, i - 10); j < i; j++) { if (c[j].high > hh) hh = c[j].high; if (c[j].low < ll) ll = c[j].low; }
+      var sSc = x.close > (hh + ll) / 2 ? 10 : -10, rg = Math.max(x.high - x.low, 1e-12), br = Math.abs(x.close - x.open) / rg, sCd = br >= 0.45 ? (x.close > x.open ? 5 : -5) : 0;
+      raw[i] = sTr + sMo + sDm + sSt + sVl + sSc + sCd;
+    }
+    var score = ema(raw, 2), thPre = sens === 'high' ? 38 : sens === 'low' ? 58 : 48, thTrig = sens === 'high' ? 48 : sens === 'low' ? 68 : 58;
+    var state = 0, dir = 0, trigPx = null, pendStart = 0, tr = null, lastExit = -100, tR = [0.75, 1.4, 2.1, 3.0, 4.0];
+    for (i = 50; i < n; i++) {
+      var x2 = c[i], a = A[i], sc = score[i] || 0, sc1 = score[i - 1] || 0; if (a == null) continue;
+      if (state === 2 && tr && i > tr.i) {
+        if (tr.dir > 0 ? x2.low <= tr.sl : x2.high >= tr.sl) { tr = null; state = 0; dir = 0; lastExit = i; }
+        else {
+          for (var k = tr.hits; k < 5; k++) { if (tr.dir > 0 ? x2.high >= tr.tp[k] : x2.low <= tr.tp[k]) { tr.hits = k + 1; if (k === 0) tr.sl = tr.entry; } else break; }
+          if (tr.hits >= 5) { tr = null; state = 0; dir = 0; lastExit = i; }
+          else if (tr.hits >= 2) { var cand = tr.dir > 0 ? x2.close - a * 1.5 : x2.close + a * 1.5; tr.sl = tr.dir > 0 ? Math.max(tr.sl, cand) : Math.min(tr.sl, cand); }
+        }
+      }
+      if (state === 1) {
+        var exp = (i - pendStart) > 6, inv = (dir > 0 && sc < 10) || (dir < 0 && sc > -10);
+        var hit = (dir > 0 && x2.close >= trigPx && sc >= thPre) || (dir < 0 && x2.close <= trigPx && sc <= -thPre);
+        if (hit) {
+          var dist = Math.max(a * 1.6, x2.close * 0.0005), sl0 = dir > 0 ? x2.close - dist : x2.close + dist;
+          tr = { i: i, time: x2.time, dir: dir, entry: x2.close, sl0: sl0, sl: sl0, tp: tR.map(function (r) { return x2.close + dir * r * dist; }), hits: 0, score: sc };
+          state = 2;
+        } else if (exp || inv) { state = 0; dir = 0; trigPx = null; }
+      }
+      if (state === 0 && (i - lastExit) >= 3) {
+        var wL = sc >= thPre && sc1 < thPre && cloudBull[i], wS = sc <= -thPre && sc1 > -thPre && !cloudBull[i];
+        if (wL || wS) {
+          dir = wL ? 1 : -1; trigPx = wL ? x2.high + a * 0.15 : x2.low - a * 0.15; pendStart = i;
+          var rg2 = Math.max(x2.high - x2.low, 1e-12), br2 = Math.abs(x2.close - x2.open) / rg2;
+          if ((wL && sc >= thTrig && x2.close > x2.open && br2 >= 0.5) || (wS && sc <= -thTrig && x2.close < x2.open && br2 >= 0.5)) {
+            var dist2 = Math.max(a * 1.6, x2.close * 0.0005), sl2 = dir > 0 ? x2.close - dist2 : x2.close + dist2;
+            tr = { i: i, time: x2.time, dir: dir, entry: x2.close, sl0: sl2, sl: sl2, tp: tR.map(function (r) { return x2.close + dir * r * dist2; }), hits: 0, score: sc };
+            state = 2;
+          } else state = 1;
+        }
+      }
+    }
+    return { state: state, open: tr, score: score[n - 1] || 0 };
+  }
+
+  var T, C = { on: false, mkt: 'btceth', tf: '60', sens: 'med', riesgo: 1, lev: 10, tg: true }, S = { hechas: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
+  var lee = function (k, o) { try { Object.assign(o, JSON.parse(localStorage.getItem(k))); } catch (e) {} };
+  var pon = function (k, o) { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
+  lee('sr.ocsbot', C); lee('sr.ocsbot.estado', S);
+  var dec = function (p) { return p >= 1000 ? 2 : p >= 10 ? 3 : p >= 1 ? 4 : 5; };
+  var fp = function (p) { return Number(p).toFixed(dec(Math.abs(p))); };
+  var SYMS_MAP = { btc: ['BINANCE:BTCUSDT'], btceth: ['BINANCE:BTCUSDT', 'BINANCE:ETHUSDT'], top5: ['BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'BINANCE:SOLUSDT', 'BINANCE:BNBUSDT', 'BINANCE:XRPUSDT'] };
+  var TF_SEC = { '5': 300, '15': 900, '60': 3600 };
+  var TF_TXT = { '5': '5M', '15': '15M', '60': '1H' };
+  var di = function (t) { txt = t; pinta(); };
+
+  async function enviaTelegram(texto) {
+    if (!C.tg) return false;
+    try {
+      var tgCfg = JSON.parse(localStorage.getItem('oc.trade.tgShare') || '{}');
+      var url = (tgCfg.workerUrl || '').replace(/\/+$/, ''), key = (tgCfg.key || '').trim();
+      if (!url || !key) return false;
+      var r = await fetch(url + '/relay?k=' + encodeURIComponent(key), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: texto }) });
+      return r.ok;
+    } catch (e) { return false; }
+  }
+
+  function msgSRSignal(sym, sig) {
+    var clean = sym.replace(/^[A-Z]+:/, ''), par = clean.replace(/(USDT|USDC)$/, '/$1'), nom = clean.replace(/(USDT|USDC)$/, '');
+    var lado = sig.dir > 0 ? 'Long' : 'Short';
+    return (sig.dir > 0 ? '🟢' : '🔴') + ' SR OCS AI · ' + nom + ' ' + TF_TXT[C.tf] + ' · ' + (sig.dir > 0 ? 'LARGO' : 'CORTO') + '\n\n'
+      + '#' + par + '\n' + lado + '\nLeverage: Cross ' + C.lev + 'x\n\n'
+      + 'Entry Targets:\n1) ' + fp(sig.entry) + '\n\n'
+      + 'Take-Profit Targets:\n'
+      + '1) ' + fp(sig.tp[0]) + '\n2) ' + fp(sig.tp[1]) + '\n3) ' + fp(sig.tp[2]) + '\n4) ' + fp(sig.tp[3]) + '\n5) ' + fp(sig.tp[4]) + '\n\n'
+      + 'Stop Targets:\n1) ' + fp(sig.sl0) + '\n\n'
+      + '📊 Puntaje consenso: ' + Math.round(sig.score) + '/100 · Auto-operado por SR Terminal Pro';
+  }
+
+  async function revisa() {
+    if (ocupado || !T || !C.on) return;
+    if (!T.lleva()) { di('Lo lleva otra pestaña abierta de SR Terminal'); return; }
+    ocupado = true;
+    try {
+      var list = SYMS_MAP[C.mkt] || SYMS_MAP.btceth, sec = TF_SEC[C.tf] || 900, ahora = Date.now() / 1000, abiertas = 0;
+      T.oye('sr-ocs', list);
+      for (var idx = 0; idx < list.length; idx++) {
+        var sym = list[idx];
+        try {
+          var todas = await T.velas(sym, C.tf, 300);
+          var cerradas = todas.filter(function (b) { return b.time + sec <= ahora; });
+          if (cerradas.length < 80) continue;
+          T.siembra(sym, todas[todas.length - 1].close);
+          var res = calculaOCS(cerradas, C.sens), n = cerradas.length;
+          var pos = T.cuenta().positions.find(function (p) { return p.symbol === sym && p.bot === 'ocs'; });
+          if (pos) { abiertas++; continue; }
+          if (res.state === 2 && res.open && res.open.i === n - 1) {
+            var key = sym + '|' + C.tf + '|' + res.open.time;
+            if (S.hechas[key]) continue;
+            var dist = Math.abs(res.open.entry - res.open.sl0);
+            if (!(dist > 0)) continue;
+            var qty = (T.total() * C.riesgo / 100) / dist;
+            var err = T.abrir({ symbol: sym, side: res.open.dir, qty: qty, type: 'market', lev: C.lev, marginMode: 'cross', sl: res.open.sl0, tp1: res.open.tp[0], tps: res.open.tp.slice(0, 4), tp: res.open.tp[3], useTp1: true, bot: 'ocs' });
+            S.hechas[key] = Date.now(); pon('sr.ocsbot.estado', S);
+            if (!err) {
+              abiertas++;
+              T.avisa('OCS AI ' + (res.open.dir > 0 ? 'LARGO' : 'CORTO') + ' en ' + sym.replace('BINANCE:', '') + ' (' + TF_TXT[C.tf] + ')');
+              await enviaTelegram(msgSRSignal(sym, res.open));
+            }
+          }
+        } catch (e) {}
+      }
+      var hora = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+      di('Activo (' + list.length + ' pares · ' + TF_TXT[C.tf] + ') · ' + abiertas + ' abiertas · ' + hora);
+    } catch (e) {
+      di('Sin datos ahora; reintentando en 1 min');
+    } finally { ocupado = false; }
+  }
+
+  function monta() {
+    var nq = raiz.srNqCaja; if (!nq || !nq.parentNode || (caja && caja.isConnected)) return;
+    var el = function (t, k, x) { var e = document.createElement(t); if (k) e.className = k; if (x) e.textContent = x; return e; };
+    caja = el('div', 'sr-box');
+    caja.append(el('h4', 'oc-sub', 'Auto-operar · SR OCS AI (ES)'), el('div', 'oc-muted', 'Opera las señales activadas de SR OCS AI (50 % en T1 + BE, resto hasta T4/T5) y reenvía cada señal al canal de Telegram en formato SRSignal / Cornix usando tu clave TEST_KEY de arriba.'));
+
+    var sel = function (lbl, val, opts, fn) {
+      var l = el('label', 'oc-field'), s = el('select', 'oc-select');
+      opts.forEach(function (x) { var o = el('option', '', x[1]); o.value = x[0]; s.append(o); });
+      s.value = String(val); s.onchange = function () { fn(s.value); pon('sr.ocsbot', C); };
+      l.append(el('span', '', lbl), s); return l;
+    };
+
+    var row1 = el('div', 'sr-two');
+    row1.append(
+      sel('Mercados', C.mkt, [['btc', 'Solo BTC'], ['btceth', 'BTC + ETH'], ['top5', 'Top 5 cripto']], function (v) { C.mkt = v; }),
+      sel('Temporalidad', C.tf, [['5', '5m (no rec.)'], ['15', '15m'], ['60', '1H (rec.)']], function (v) { C.tf = v; })
+    );
+    var row2 = el('div', 'sr-two');
+    row2.append(
+      sel('Sensibilidad', C.sens, [['high', 'Alta'], ['med', 'Media'], ['low', 'Baja (más filtro)']], function (v) { C.sens = v; }),
+      sel('Riesgo / op', C.riesgo, [['0.5', '0,5 %'], ['1', '1 %'], ['2', '2 %']], function (v) { C.riesgo = +v; })
+    );
+
+    var ck = el('label', 'oc-check'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !!C.tg;
+    cb.onchange = function () { C.tg = cb.checked; pon('sr.ocsbot', C); };
+    ck.append(cb, el('span', '', 'Reenviar señales OCS AI al canal de Telegram (SRSignal)'));
+
+    ui.b = el('button', 'oc-btn oc-btn-primary sr-send'); ui.b.type = 'button';
+    ui.b.onclick = function () { C.on = !C.on; pon('sr.ocsbot', C); di(C.on ? 'Activado · revisando pares…' : 'En pausa'); if (C.on) revisa(); };
+    ui.t = el('div', 'oc-muted'); ui.t.setAttribute('role', 'status');
+
+    caja.append(row1, row2, ck, ui.b, ui.t);
+    nq.parentNode.insertBefore(caja, nq.nextSibling);
+    pinta();
+  }
+  function pinta() {
+    if (!ui.b) return;
+    ui.b.textContent = C.on ? '● OCS AI ACTIVO (pulsar para pausar)' : 'Activar auto-operar OCS AI';
+    ui.b.style.background = C.on ? '#00a86b' : '';
+    ui.t.textContent = txt;
+  }
+
+  var arranca = setInterval(function () {
+    T = raiz.srTrade; if (!T || !T.velas) return; clearInterval(arranca);
+    monta(); setInterval(monta, 1500); setInterval(revisa, 60000); setTimeout(revisa, 5000);
+  }, 400);
+})(typeof window !== 'undefined' ? window : globalThis);

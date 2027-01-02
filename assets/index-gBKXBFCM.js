@@ -5631,25 +5631,26 @@ bool crossed_over = f_crossed_over()
 bool crossed_under = f_crossed_under()
 alertcondition(crossed_over, title = 'Resistance Broken', message = 'Resistance Broken')
 alertcondition(crossed_under, title = 'Support Broken', message = 'Support Broken')
-alertcondition(crossed_over or crossed_under, title = 'Support or Resistance Broken', message = 'Support or Resistance Broken')`},{key:`sr-ocs-ai`,name:`SR OCS AI Trader · Señales + Liquidity`,description:`Réplica del indicador de los directos OCS AI Trader (5m): motor de consenso multi-indicador sin repintar, triggers en 2 fases (Not Triggered → Triggered), 5 objetivos T1–T5 con ✓ Booked, Stop adaptativo (BE tras T1 y trailing tras T2), nube dinámica, Order Blocks, línea Liquidity Trailing con punto negro de giro y tabla de estadísticas.`,category:`Señales`,language:`pine`,source:`//@version=6
+alertcondition(crossed_over or crossed_under, title = 'Support or Resistance Broken', message = 'Support or Resistance Broken')`},{key:`sr-ocs-ai`,name:`SR OCS AI Trader · Señales + Liquidez (ES)`,description:`Indicador en español estilo OCS AI Trader: motor de consenso multi-indicador sin repintar, disparadores en 2 fases (Sin activar → Activado), 5 objetivos T1–T5 con ✓ Cobrado, Stop adaptativo (BE tras T1 y móvil tras T2), nube dinámica, Bloques de Órdenes, línea de Liquidez con punto negro de giro y tabla de estadísticas. Backtest real BTC+ETH: rentable en 1H (+6,17R, PF 1,22); en 5m y 15m las comisiones se comen el beneficio.`,category:`Señales`,language:`pine`,source:`//@version=6
 // ════════════════════════════════════════════════════════════════════════════
-//  SR OCS AI Trader · Réplica del sistema visual y de señales (Ocs AI ML + Liquidity Chart)
-//  Pine Script v6 · TradingView (Universal: Cripto 5m, Forex, Índices, Metales)
+//  SR OCS AI Trader (Español) · Réplica del sistema visual y de señales
+//  Pine Script v6 · TradingView y SR Terminal Pro
 //
 //  Incluye:
 //   · Motor de consenso multi-indicador (tendencia, momentum, ADX, Supertrend,
 //     volumen/VWAP, estructura y cuerpo de vela) sin repintar al cierre.
-//   · Triggers en 2 fases: "Strength Above / Weakness Below · Not Triggered"
-//     → "Triggered" al confirmar ruptura del umbral.
-//   · 5 Objetivos escalonados (T1–T5) con actualización automática "✓ Booked".
-//   · Stop adaptativo (BE tras T1 + trailing suave tras T2) y etiqueta
-//     "Stop Hit · Looking for new entry" cuando salta.
-//   · Nube dinámica de tendencia, Order Blocks (cajas azul/gris), micro-giros
-//     (▲ / ▼), coloración de velas de impulso y capa Liquidity Chart (trailing
-//     escalonado con punto negro en el cambio de sesgo).
-//   · Tabla de estadísticas (Long / Short: Total Trades, T1 Wins, T1 Win Rate).
+//   · Disparadores en 2 fases: "▲ Fuerza sobre / ▼ Debilidad bajo · Sin activar"
+//     → "Activado" al confirmar ruptura del umbral.
+//   · 5 Objetivos escalonados (T1–T5) con actualización automática "✓ Cobrado".
+//   · Stop adaptativo (Break-Even tras T1 + trailing suave tras T2) y etiqueta
+//     "Stop tocado · Buscando nueva entrada" cuando salta.
+//   · Nube dinámica de tendencia, Bloques de Órdenes (cajas azul/gris),
+//     micro-giros (▲ / ▼), velas de impulso y línea Liquidez Trailing escalonada
+//     con punto negro en cada cambio de sesgo.
+//   · Tabla de estadísticas en español (Largos / Cortos: Operaciones, Aciertos T1,
+//     % Acierto T1, R Neto y Puntaje).
 // ════════════════════════════════════════════════════════════════════════════
-indicator("SR OCS AI Trader · Signals + Liquidity Overlay", shorttitle = "SR OCS AI", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
+indicator("SR OCS AI Trader · Señales + Liquidez (ES)", shorttitle = "SR OCS AI ES", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 200)
 
 // ─────────────────────────────── ① MOTOR DE CONSENSO ────────────────────────
 grpM = "① Motor de consenso (OCS AI)"
@@ -5658,8 +5659,8 @@ fastLen   = input.int(9,  "EMA rápida", minval = 3, group = grpM, inline = "e1"
 midLen    = input.int(21, "EMA media",  minval = 5, group = grpM, inline = "e1")
 slowLen   = input.int(50, "EMA lenta",  minval = 10, group = grpM, inline = "e2")
 atrLen    = input.int(14, "Periodo ATR", minval = 5, group = grpM, inline = "e2")
-trigBuf   = input.float(0.15, "Margen del nivel Trigger (x ATR)", minval = 0.0, step = 0.05, group = grpM)
-pendBars  = input.int(6, "Velas de validez de Not Triggered", minval = 1, maxval = 30, group = grpM)
+trigBuf   = input.float(0.15, "Margen del nivel de activación (x ATR)", minval = 0.0, step = 0.05, group = grpM)
+pendBars  = input.int(6, "Velas de validez (Sin activar)", minval = 1, maxval = 30, group = grpM)
 cooldown  = input.int(3, "Velas mínimas entre entradas", minval = 0, maxval = 30, group = grpM)
 
 // ─────────────────────────────── ② OBJETIVOS Y STOP ─────────────────────────
@@ -5671,21 +5672,21 @@ t3Mult    = input.float(2.10, "T3 (x riesgo)", minval = 0.6, step = 0.10, group 
 t4Mult    = input.float(3.00, "T4 (x riesgo)", minval = 0.8, step = 0.10, group = grpT, inline = "t2")
 t5Mult    = input.float(4.00, "T5 (x riesgo)", minval = 1.0, step = 0.10, group = grpT, inline = "t3")
 beOnT1    = input.bool(true, "Mover Stop a Break-Even al tocar T1", group = grpT)
-trailOnT2 = input.bool(true, "Activar Stop adaptativo (trailing) tras T2", group = grpT)
-trailMult = input.float(1.5, "Distancia trailing adaptativo (x ATR)", minval = 0.5, step = 0.1, group = grpT)
+trailOnT2 = input.bool(true, "Activar Stop adaptativo (móvil) tras T2", group = grpT)
+trailMult = input.float(1.5, "Distancia stop móvil (x ATR)", minval = 0.5, step = 0.1, group = grpT)
 flipOnOpp = input.bool(false, "Cerrar y girar con señal contraria", group = grpT)
 
-// ─────────────────────────────── ③ CAPA VISUAL Y LIQUIDITY CHART ────────────
-grpV = "③ Visual y Liquidity Chart"
+// ─────────────────────────────── ③ CAPA VISUAL Y LIQUIDEZ ───────────────────
+grpV = "③ Visual y Gráfico de Liquidez"
 showCloud   = input.bool(true, "Nube dinámica de tendencia", group = grpV)
-showLiqTr   = input.bool(true, "Liquidity Chart: línea trailing escalonada + punto negro de giro", group = grpV)
-liqAtrMult  = input.float(2.2, "Multiplicador Liquidity Trailing (x ATR)", minval = 0.8, step = 0.1, group = grpV)
-showOB      = input.bool(true, "Zonas de Order Blocks (cajas azul/gris)", group = grpV)
-obLookback  = input.int(6, "Pivote Order Blocks", minval = 3, maxval = 20, group = grpV)
+showLiqTr   = input.bool(true, "Línea de liquidez escalonada + punto negro de giro", group = grpV)
+liqAtrMult  = input.float(2.2, "Multiplicador línea de liquidez (x ATR)", minval = 0.8, step = 0.1, group = grpV)
+showOB      = input.bool(true, "Zonas de Bloques de Órdenes (cajas azul/gris)", group = grpV)
+obLookback  = input.int(6, "Pivote Bloques de Órdenes", minval = 3, maxval = 20, group = grpV)
 showMicro   = input.bool(true, "Marcadores micro-giro (▲ / ▼)", group = grpV)
 colorBars   = input.bool(true, "Resaltar velas de impulso (cian / magenta)", group = grpV)
 projBars    = input.int(12, "Proyectar líneas T1–T5 hacia la derecha (velas)", minval = 2, maxval = 40, group = grpV)
-showTable   = input.bool(true, "Tabla de estadísticas (estilo Ocs AI)", group = grpV)
+showTable   = input.bool(true, "Tabla de estadísticas", group = grpV)
 tablePos    = input.string("Abajo izquierda", "Posición de la tabla", options = ["Abajo izquierda", "Abajo derecha", "Arriba izquierda", "Arriba derecha"], group = grpV)
 
 // ─────────────────────────────── CÁLCULO MULTI-INDICADOR ────────────────────
@@ -5730,14 +5731,14 @@ float rng = math.max(high - low, syminfo.mintick)
 float bodyRatio = math.abs(close - open) / rng
 float sCandle = bodyRatio >= 0.45 ? (close > open ? 5.0 : -5.0) : 0.0
 
-// Score total [-100 .. +100]
+// Puntaje total [-100 .. +100]
 float rawScore = sTrend + sMom + sDmi + sSt + sVol + sStruct + sCandle
 float score    = ta.ema(rawScore, 2)
 
 float thPre  = sens == "Alta (más señales)" ? 38.0 : sens == "Baja (más filtro)" ? 58.0 : 48.0
 float thTrig = sens == "Alta (más señales)" ? 48.0 : sens == "Baja (más filtro)" ? 68.0 : 58.0
 
-// ─────────────────────────────── NUBE DINÁMICA Y LIQUIDITY TRAILING ─────────
+// ─────────────────────────────── NUBE DINÁMICA Y LIQUIDEZ TRAILING ──────────
 float cloudTop = math.max(emaFast, emaMid) + (cloudBull ? 0.0 : atrVal * 0.35)
 float cloudBot = math.min(emaFast, emaMid) - (cloudBull ? atrVal * 0.35 : 0.0)
 
@@ -5746,15 +5747,15 @@ pCloudBot = plot(showCloud ? cloudBot : na, "Nube inferior", color = color.new(c
 fill(pCloudTop, pCloudBot, color = cloudBull ? color.new(#26A69A, 82) : color.new(#EF5350, 84), title = "Relleno nube tendencia")
 plot(showCloud ? emaSlow : na, "Tendencia lenta", color = color.new(emaMid >= emaSlow ? #26A69A : #EF5350, 55), linewidth = 1)
 
-// Liquidity Chart: línea trailing escalonada + punto negro en el cambio de sesgo
+// Línea de liquidez escalonada + punto negro en el cambio de sesgo
 [liqLine, liqDir] = ta.supertrend(liqAtrMult, atrLen)
 bool liqBull = liqDir < 0
 bool liqFlip = bar_index > 1 and liqBull != liqBull[1]
 
-plot(showLiqTr ? liqLine : na, "Liquidity Trailing", color = liqBull ? #00C853 : #EF5350, linewidth = 2, style = plot.style_stepline)
-plotshape(showLiqTr and liqFlip ? liqLine : na, "Cambio sesgo Liquidity", style = shape.circle, location = location.absolute, color = #111111, size = size.tiny)
+plot(showLiqTr ? liqLine : na, "Línea Liquidez", color = liqBull ? #00C853 : #EF5350, linewidth = 2, style = plot.style_stepline)
+plotshape(showLiqTr and liqFlip ? liqLine : na, "Cambio sesgo Liquidez", style = shape.circle, location = location.absolute, color = #111111, size = size.tiny)
 
-// ─────────────────────────────── ORDER BLOCKS (CAJAS AZUL / GRIS) ───────────
+// ─────────────────────────────── BLOQUES DE ÓRDENES (CAJAS AZUL / GRIS) ─────
 float phOB = ta.pivothigh(high, obLookback, obLookback)
 float plOB = ta.pivotlow(low, obLookback, obLookback)
 var array<box>   obBoxes = array.new_box()
@@ -5809,10 +5810,10 @@ bool impulseUp = score >= thTrig and score[1] < thTrig and close > open
 bool impulseDn = score <= -thTrig and score[1] > -thTrig and close < open
 barcolor(colorBars ? (impulseUp ? #00BCD4 : impulseDn ? #E040FB : na) : na)
 
-// ─────────────────────────────── MÁQUINA DE ESTADOS: TRIGGERS, T1–T5, STOP ──
-// Estado: 0 = buscando, 1 = Not Triggered (esperando ruptura), 2 = Triggered (operación activa)
+// ─────────────────────────────── MÁQUINA DE ESTADOS: ENTRADAS, T1–T5, STOP ──
+// Estado: 0 = buscando, 1 = Sin activar (esperando ruptura), 2 = Activado (operación activa)
 var int   state      = 0
-var int   dir        = 0        // 1 = Long, -1 = Short
+var int   dir        = 0        // 1 = Largo, -1 = Corto
 var float trigPx     = na
 var int   pendStart  = na
 var float entryPx    = na
@@ -5827,7 +5828,7 @@ var float t5Px       = na
 var int   hits       = 0
 var int   lastExit   = -100
 
-// Estadísticas (Long / Short)
+// Estadísticas (Largos / Cortos)
 var int   totLong    = 0
 var int   totShort   = 0
 var int   t1WinLong  = 0
@@ -5891,16 +5892,14 @@ if state == 2 and bar_index > entryBar
                 t1WinLong += 1
             else
                 t1WinShort += 1
-        // Etiqueta roja estilo directo: "Stop Hit Looking for new entry"
         label.delete(lbSL)
-        lbSL := label.new(bar_index + 2, slPx, "Stop Hit · Looking for new entry", style = label.style_label_left, color = #EF5350, textcolor = color.white, size = size.small)
+        lbSL := label.new(bar_index + 2, slPx, "Stop tocado · Buscando nueva entrada", style = label.style_label_left, color = #EF5350, textcolor = color.white, size = size.small)
         line.set_x2(lnSL, bar_index + 2)
         state    := 0
         dir      := 0
         lastExit := bar_index
         evStopHit := true
     else
-        // Revisar T1–T5
         if hits < 1 and (dir == 1 ? high >= t1Px : low <= t1Px)
             hits := 1
             evT1Hit := true
@@ -5942,7 +5941,7 @@ if state == 2 and bar_index > entryBar
             dir      := 0
             lastExit := bar_index
 
-// 2) Gestión de Trigger PENDIENTE (state == 1: Not Triggered → Triggered)
+// 2) Gestión de nivel PENDIENTE (state == 1: Sin activar → Activado)
 if state == 1
     bool expired = (bar_index - pendStart) > pendBars
     bool invalid = (dir == 1 and score < 10) or (dir == -1 and score > -10)
@@ -5972,7 +5971,7 @@ if state == 1
         state := 0
         dir   := 0
 
-// 3) Detección de NUEVO Trigger (state == 0)
+// 3) Detección de NUEVA oportunidad (state == 0)
 if state == 0 and (bar_index - lastExit) >= cooldown
     bool wantLong  = score >= thPre and score[1] < thPre and cloudBull
     bool wantShort = score <= -thPre and score[1] > -thPre and not cloudBull
@@ -5982,7 +5981,6 @@ if state == 0 and (bar_index - lastExit) >= cooldown
         dir       := wantLong ? 1 : -1
         trigPx    := wantLong ? high + atrVal * trigBuf : low - atrVal * trigBuf
         pendStart := bar_index
-        // Si ya supera thTrig con vela fuerte, activa directamente; si no, queda en "Not Triggered"
         bool instant = (wantLong and score >= thTrig and close > open and bodyRatio >= 0.5) or (wantShort and score <= -thTrig and close < open and bodyRatio >= 0.5)
         if instant
             state    := 2
@@ -6018,7 +6016,7 @@ if barstate.islast
         f_clearVisuals()
         color cBox = dir == 1 ? color.new(#2E7D32, 18) : color.new(#E65100, 18)
         color cLn  = dir == 1 ? #26A69A : #FF9800
-        string txt = (dir == 1 ? "▲ Strength Above " : "▼ Weakness Below ") + f_fmt(trigPx) + ",\\nNot Triggered"
+        string txt = (dir == 1 ? "▲ Fuerza sobre " : "▼ Debilidad bajo ") + f_fmt(trigPx) + ",\\nSin activar"
         lnTrig := line.new(pendStart, trigPx, xEnd, trigPx, color = cLn, width = 2, style = line.style_solid)
         lbTrig := label.new(xEnd, trigPx, txt, style = label.style_label_left, color = cBox, textcolor = color.white, size = size.small)
     else if state == 2
@@ -6026,12 +6024,12 @@ if barstate.islast
         color cBox = dir == 1 ? color.new(#1B5E20, 12) : color.new(#D84315, 12)
         color cLn  = dir == 1 ? #00C853 : #FF5722
         color cTp  = dir == 1 ? #42A5F5 : #F06292
-        string txt = (dir == 1 ? "▲ Strength Above " : "▼ Weakness Below ") + f_fmt(entryPx) + ",\\nTriggered"
+        string txt = (dir == 1 ? "▲ Fuerza sobre " : "▼ Debilidad bajo ") + f_fmt(entryPx) + ",\\nActivado"
         lnTrig := line.new(entryBar, entryPx, xEnd, entryPx, color = cLn, width = 2)
         lbTrig := label.new(xEnd, entryPx, txt, style = label.style_label_left, color = cBox, textcolor = color.white, size = size.small)
 
         lnSL := line.new(entryBar, slPx, xEnd, slPx, color = #EF5350, width = 2, style = line.style_dashed)
-        lbSL := label.new(xEnd, slPx, "⚠ Stop at " + f_fmt(slPx) + (slPx == entryPx ? " (BE)" : ""), style = label.style_label_left, color = color.new(#C62828, 15), textcolor = color.white, size = size.small)
+        lbSL := label.new(xEnd, slPx, "⚠ Stop en " + f_fmt(slPx) + (slPx == entryPx ? " (BE)" : ""), style = label.style_label_left, color = color.new(#C62828, 15), textcolor = color.white, size = size.small)
 
         lnT1 := line.new(entryBar, t1Px, xEnd, t1Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
         lnT2 := line.new(entryBar, t2Px, xEnd, t2Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
@@ -6039,11 +6037,11 @@ if barstate.islast
         lnT4 := line.new(entryBar, t4Px, xEnd, t4Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
         lnT5 := line.new(entryBar, t5Px, xEnd, t5Px, color = color.new(cTp, 35), width = 1, style = line.style_dotted)
 
-        lbT1 := label.new(xEnd, t1Px, "T1 " + f_fmt(t1Px) + (hits >= 1 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 1 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
-        lbT2 := label.new(xEnd, t2Px, "T2 " + f_fmt(t2Px) + (hits >= 2 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 2 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
-        lbT3 := label.new(xEnd, t3Px, "T3 " + f_fmt(t3Px) + (hits >= 3 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 3 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
-        lbT4 := label.new(xEnd, t4Px, "T4 " + f_fmt(t4Px) + (hits >= 4 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 4 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
-        lbT5 := label.new(xEnd, t5Px, "T5 " + f_fmt(t5Px) + (hits >= 5 ? " ✓ Booked" : ""), style = label.style_label_left, color = hits >= 5 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT1 := label.new(xEnd, t1Px, "T1 " + f_fmt(t1Px) + (hits >= 1 ? " ✓ Cobrado" : ""), style = label.style_label_left, color = hits >= 1 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT2 := label.new(xEnd, t2Px, "T2 " + f_fmt(t2Px) + (hits >= 2 ? " ✓ Cobrado" : ""), style = label.style_label_left, color = hits >= 2 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT3 := label.new(xEnd, t3Px, "T3 " + f_fmt(t3Px) + (hits >= 3 ? " ✓ Cobrado" : ""), style = label.style_label_left, color = hits >= 3 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT4 := label.new(xEnd, t4Px, "T4 " + f_fmt(t4Px) + (hits >= 4 ? " ✓ Cobrado" : ""), style = label.style_label_left, color = hits >= 4 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
+        lbT5 := label.new(xEnd, t5Px, "T5 " + f_fmt(t5Px) + (hits >= 5 ? " ✓ Cobrado" : ""), style = label.style_label_left, color = hits >= 5 ? color.new(cTp, 10) : color.new(cTp, 65), textcolor = color.white, size = size.tiny)
 
 // ─────────────────────────────── TABLA DE ESTADÍSTICAS ──────────────────────
 var table statTbl = na
@@ -6060,35 +6058,35 @@ if showTable and barstate.islast
     float wrL = totLong > 0 ? (t1WinLong * 100.0 / totLong) : 0.0
     float wrS = totShort > 0 ? (t1WinShort * 100.0 / totShort) : 0.0
 
-    table.cell(statTbl, 0, 0, "SR OCS AI v1", text_color = #B2B5BE, text_size = size.small, bgcolor = color.new(#1E222D, 0))
-    table.cell(statTbl, 1, 0, "Stats", text_color = color.white, text_size = size.small, bgcolor = color.new(#2962FF, 60))
-    table.cell(statTbl, 2, 0, "Long", text_color = #26A69A, text_size = size.small, bgcolor = color.new(#26A69A, 82))
-    table.cell(statTbl, 3, 0, "Short", text_color = #EF5350, text_size = size.small, bgcolor = color.new(#EF5350, 82))
+    table.cell(statTbl, 0, 0, "SR OCS AI", text_color = #B2B5BE, text_size = size.small, bgcolor = color.new(#1E222D, 0))
+    table.cell(statTbl, 1, 0, "Estadísticas", text_color = color.white, text_size = size.small, bgcolor = color.new(#2962FF, 60))
+    table.cell(statTbl, 2, 0, "Largos", text_color = #26A69A, text_size = size.small, bgcolor = color.new(#26A69A, 82))
+    table.cell(statTbl, 3, 0, "Cortos", text_color = #EF5350, text_size = size.small, bgcolor = color.new(#EF5350, 82))
 
-    table.cell(statTbl, 0, 1, "Score: " + str.tostring(math.round(score)), text_color = score >= 0 ? #26A69A : #EF5350, text_size = size.small)
-    table.cell(statTbl, 1, 1, "Total Trades", text_color = #D1D4DC, text_size = size.small)
+    table.cell(statTbl, 0, 1, "Puntaje: " + str.tostring(math.round(score)), text_color = score >= 0 ? #26A69A : #EF5350, text_size = size.small)
+    table.cell(statTbl, 1, 1, "Operaciones", text_color = #D1D4DC, text_size = size.small)
     table.cell(statTbl, 2, 1, str.tostring(totLong), text_color = color.white, text_size = size.small)
     table.cell(statTbl, 3, 1, str.tostring(totShort), text_color = color.white, text_size = size.small)
 
-    table.cell(statTbl, 0, 2, "(With Recoveries)", text_color = #787B86, text_size = size.tiny)
-    table.cell(statTbl, 1, 2, "T1 Wins", text_color = #D1D4DC, text_size = size.small)
+    table.cell(statTbl, 0, 2, "(Con recuperaciones)", text_color = #787B86, text_size = size.tiny)
+    table.cell(statTbl, 1, 2, "Aciertos T1", text_color = #D1D4DC, text_size = size.small)
     table.cell(statTbl, 2, 2, str.tostring(t1WinLong), text_color = #26A69A, text_size = size.small)
     table.cell(statTbl, 3, 2, str.tostring(t1WinShort), text_color = #EF5350, text_size = size.small)
 
-    table.cell(statTbl, 0, 3, "Net R: " + (netR >= 0 ? "+" : "") + str.tostring(netR, "#.##") + "R", text_color = netR >= 0 ? #26A69A : #EF5350, text_size = size.small)
-    table.cell(statTbl, 1, 3, "T1 Win Rate", text_color = #D1D4DC, text_size = size.small)
+    table.cell(statTbl, 0, 3, "R Neto: " + (netR >= 0 ? "+" : "") + str.tostring(netR, "#.##") + "R", text_color = netR >= 0 ? #26A69A : #EF5350, text_size = size.small)
+    table.cell(statTbl, 1, 3, "% Acierto T1", text_color = #D1D4DC, text_size = size.small)
     table.cell(statTbl, 2, 3, str.tostring(wrL, "#.##") + "%", text_color = wrL >= 55 ? #26A69A : #D1D4DC, text_size = size.small)
     table.cell(statTbl, 3, 3, str.tostring(wrS, "#.##") + "%", text_color = wrS >= 55 ? #26A69A : #D1D4DC, text_size = size.small)
 
 // ─────────────────────────────── ALERTAS ────────────────────────────────────
-alertcondition(evPreLong,   "OCS AI · Strength Above (Not Triggered)", "▲ OCS AI: Strength Above pendiente de ruptura en {{ticker}} ({{interval}})")
-alertcondition(evPreShort,  "OCS AI · Weakness Below (Not Triggered)", "▼ OCS AI: Weakness Below pendiente de ruptura en {{ticker}} ({{interval}})")
-alertcondition(evTrigLong,  "OCS AI · LONG Triggered",                 "▲ OCS AI: LONG Triggered en {{ticker}} ({{interval}}) @ {{close}}")
-alertcondition(evTrigShort, "OCS AI · SHORT Triggered",                "▼ OCS AI: SHORT Triggered en {{ticker}} ({{interval}}) @ {{close}}")
-alertcondition(evT1Hit,     "OCS AI · T1 Booked",                      "✓ OCS AI: T1 Booked en {{ticker}} ({{interval}})")
-alertcondition(evStopHit,   "OCS AI · Stop Hit",                       "⚠ OCS AI: Stop Hit · Looking for new entry en {{ticker}} ({{interval}})")
-alertcondition(liqFlip,     "OCS Liquidity · Cambio de sesgo",         "● OCS Liquidity Trailing cambió de dirección en {{ticker}} ({{interval}})")
-`},{key:`sr-ocs-osc`,name:`SR OCS Liquidity Oscillator`,description:`Oscilador del panel Liquidity Chart de OCS AI Trader: flujo alcista (verde) vs bajista (rojo) dentro de banda sombreada con niveles horizontales verdes y naranjas y cruces de cambio de flujo.`,category:`Mis indicadores`,language:`pine`,source:`//@version=6
+alertcondition(evPreLong,   "OCS AI · Fuerza sobre (Sin activar)",  "▲ OCS AI: Fuerza sobre nivel pendiente de ruptura en {{ticker}} ({{interval}})")
+alertcondition(evPreShort,  "OCS AI · Debilidad bajo (Sin activar)", "▼ OCS AI: Debilidad bajo nivel pendiente de ruptura en {{ticker}} ({{interval}})")
+alertcondition(evTrigLong,  "OCS AI · LARGO Activado",               "▲ OCS AI: LARGO Activado en {{ticker}} ({{interval}}) @ {{close}}")
+alertcondition(evTrigShort, "OCS AI · CORTO Activado",               "▼ OCS AI: CORTO Activado en {{ticker}} ({{interval}}) @ {{close}}")
+alertcondition(evT1Hit,     "OCS AI · T1 Cobrado",                   "✓ OCS AI: T1 Cobrado en {{ticker}} ({{interval}})")
+alertcondition(evStopHit,   "OCS AI · Stop tocado",                  "⚠ OCS AI: Stop tocado · Buscando nueva entrada en {{ticker}} ({{interval}})")
+alertcondition(liqFlip,     "OCS Liquidez · Cambio de sesgo",        "● OCS Liquidez cambió de dirección en {{ticker}} ({{interval}})")
+`},{key:`sr-ocs-osc`,name:`SR OCS Oscilador de Liquidez (ES)`,description:`Oscilador en español del panel de Liquidez de OCS AI Trader: flujo alcista (verde) vs bajista (rojo) dentro de banda sombreada con niveles horizontales verdes y naranjas y cruces de cambio de flujo.`,category:`Mis indicadores`,language:`pine`,source:`//@version=6
 // ════════════════════════════════════════════════════════════════════════════
 //  SR OCS Liquidity Oscillator · Panel inferior estilo Liquidity Chart (Ocs AI)
 //  Pine Script v6 · TradingView
@@ -12075,7 +12073,7 @@ toParent({ __oc: 'ready' });
             <li>Solo recibe las velas del gráfico y devuelve gráficos.</li>
             <li>Puedes detenerlo en cualquier momento con «Detener»; si queda bloqueado más de ${_Z/1e3} s se detiene solo.</li>
           </ul>
-          <p class="oc-muted">Ejecuta solo código que entiendas o de fuentes en las que confíes. El permiso vale para este código exacto: si lo modificas, se volverá a pedir.</p>`;let o=document.createElement(`div`);o.className=`oc-dialog-actions`;let s=document.createElement(`button`);s.className=`oc-btn`,s.textContent=`Cancelar`;let c=document.createElement(`button`);c.className=`oc-btn oc-btn-danger`,c.textContent=`Entiendo el riesgo, ejecutar`,o.append(s,c);let l=e=>{i||(i=!0,u.hide(),setTimeout(()=>u.destroy(),300),e?d8e(t).then(()=>r(!0)):r(!1))},u=new r0({title:`Permiso para ejecutar JavaScript`,content:a,footer:o,host:e,onOpenChange:e=>{e||l(!1)}});s.onclick=()=>l(!1),c.onclick=()=>l(!0),u.show()})}var MZ=new Map,f8e=e=>MZ.get(e);async function NZ(e,t,n){let r=SZ(t,n.language);if(r)return{ok:!1,handle:null,error:r};let i=xZ(t),a=n.id??`oc-`+w4(),o=await e.runIndicator(t,{id:a,language:n.language,inputs:n.inputs,props:n.props,...n.language===`pinets-js`?{overlay:i.overlay,title:i.title}:{}});return o.ok&&o.handle?(n.libId&&MZ.set(o.handle.id,n.libId),{ok:!0,handle:o.handle,error:null}):{ok:!1,handle:null,error:o.error?.message??`Error desconocido al ejecutar el script.`}}async function PZ(e,t){let n=SZ(t,e.language??`pine`);if(n)return{ok:!1,handle:e,error:n};let r=await e.updateCode(t);return r.ok?{ok:!0,handle:e,error:null}:{ok:!1,handle:e,error:r.error?.message??`No se pudo actualizar el indicador.`}}var FZ=e=>e.indicators().filter(e=>e.id.startsWith(`oc-`)&&typeof e.source==`string`),IZ=e=>e.source?xZ(e.source).title:e.title,LZ=null,RZ=[`Tendencia`,`Momentum`,`Volatilidad`,`Volumen`,`Señales`,`Estrategias`,`Multi-timeframe`,`Otros`],zZ=`library`,BZ=new T4,VZ=null;function HZ(e){let t=e;if(!t||typeof t.source!=`string`||typeof t.name!=`string`)return null;let n=Date.now();return{id:typeof t.id==`string`&&t.id?t.id:w4(`s`),name:t.name.slice(0,120)||`Sin título`,description:typeof t.description==`string`?t.description.slice(0,500):``,source:t.source,language:t.language===`pinets-js`?`pinets-js`:`pine`,category:typeof t.category==`string`&&t.category?t.category:`Otros`,favorite:t.favorite===!0,createdAt:typeof t.createdAt==`number`?t.createdAt:n,updatedAt:typeof t.updatedAt==`number`?t.updatedAt:n,...typeof t.exampleKey==`string`?{exampleKey:t.exampleKey}:{}}}function UZ(){if(!VZ){let e=x4(zZ,null);e===null?(VZ=[],JZ(!1)):(VZ=(Array.isArray(e)?e:[]).map(HZ).filter(e=>e!==null),g8e(VZ))}return VZ}function WZ(){S4(zZ,VZ),BZ.emit()}var GZ=e=>UZ().find(t=>t.id===e);function KZ(e){let t=Date.now(),n=xZ(e.source),r={id:w4(`s`),name:e.name?.trim()||n.title,description:e.description??``,source:e.source,language:e.language,category:e.category??(n.kind===`strategy`?`Estrategias`:`Otros`),favorite:e.favorite??!1,createdAt:t,updatedAt:t,...e.exampleKey?{exampleKey:e.exampleKey}:{}};return UZ().unshift(r),WZ(),r}function qZ(e,t){let n=GZ(e);if(n)return Object.assign(n,t,{updatedAt:Date.now()}),WZ(),n}function p8e(e){VZ=UZ().filter(t=>t.id!==e),WZ()}function m8e(e){let t=GZ(e);if(t)return KZ({...t,name:`${t.name} (copia)`,favorite:!1,exampleKey:void 0})}var h8e={"sr-breakout-pro":6,"sr-breakout-pro-v2":6,"sr-breakout-pro-v3":5,"sr-osc-pro":1,"sr-indices-pro":1,"sr-smart-money-v6":1,"sr-liquidez-pro":1,"sr-triple-confirmacion":2,"sr-ondas":1,"sr-tendencia-4-24":2,"sr-triple-rango-variable":6,"sr-long-short-135":1,"sr-niveles":2,"sr-zonas":2,"sr-ocs-ai":1,"sr-ocs-osc":1};function g8e(e){let t=!1;for(let[n,r]of Object.entries(h8e)){let i=x4(`lib.seeded.${n}`,0);if((i===!0?1:typeof i==`number`?i:0)>=r)continue;S4(`lib.seeded.${n}`,r);let a=uZ.find(e=>e.key===n);if(!a)continue;let o=Date.now(),s=e.find(e=>e.exampleKey===n);s?s.updatedAt===s.createdAt&&(Object.assign(s,{name:a.name,description:a.description,source:a.source,updatedAt:o,createdAt:o}),t=!0):(e.unshift({id:w4(`s`),name:a.name,description:a.description,source:a.source,language:a.language,category:a.category,favorite:!0,createdAt:o,updatedAt:o,exampleKey:a.key}),t=!0)}t&&S4(zZ,e)}function JZ(e=!0){let t=VZ??UZ(),n=new Set(t.map(e=>e.exampleKey).filter(Boolean)),r=Date.now(),i=0;for(let e of[...uZ].reverse())n.has(e.key)||(t.unshift({id:w4(`s`),name:e.name,description:e.description,source:e.source,language:e.language,category:e.category,favorite:e.key===`demo`,createdAt:r,updatedAt:r,exampleKey:e.key}),i++);return VZ=t,e?WZ():S4(zZ,VZ),i}var _8e=()=>UZ().map(e=>({...e}));function v8e(e){if(!Array.isArray(e))return 0;let t=0;for(let n of e){let e=HZ(n);if(!e)continue;let r=UZ().findIndex(t=>t.id===e.id);r>=0?UZ()[r]=e:UZ().push(e),t++}return WZ(),t}var YZ=e=>e===`pinets-js`?`.js`:`.pine`,XZ=e=>e.normalize(`NFKD`).replace(/[^\w\- .()]+/g,``).trim().replace(/\s+/g,`_`).slice(0,80)||`script`;function ZZ(e,t){return/\.(js|ts|mjs)$/i.test(e)?`pinets-js`:/\.pine$/i.test(e)?`pine`:xZ(t).version===null?`pinets-js`:`pine`}var y8e=null;function b8e(){return y8e??=gZ(()=>import(`./monaco-setup-CW-2AzFp.js`).then(e=>e.setupMonaco()),__vite__mapDeps([0,1]))}var QZ=160,x8e=class{ctx;root;undock=null;monaco=null;editor=null;doc;savedSource;lastError=null;maximized=!1;hiddenByFullscreen=!1;nameEl;dirtyEl;modeSel;codeEl;consoleEl;linkEl;fallback;errorSub=null;saveTimer=0;constructor(e){this.ctx=e;let t=x4(`editorDoc`,null);this.doc=t&&typeof t.source==`string`?t:{name:`Mi indicador`,language:`pine`,source:dZ},this.savedSource=this.doc.libId?GZ(this.doc.libId)?.source??``:``,this.nameEl=F(`span.oc-ed-name`,{title:`Nombre del script`}),this.dirtyEl=F(`span.oc-ed-dirty`,{title:`Cambios sin guardar en la biblioteca`,text:`●`}),this.linkEl=F(`span.oc-ed-link`),this.modeSel=F(`select.oc-select`,{"aria-label":`Modo de ejecución`,"data-testid":`editor-mode`});for(let e of[`pine`,`pinets-js`])this.modeSel.append(F(`option`,{value:e,text:bZ[e]}));this.modeSel.addEventListener(`change`,()=>this.setLanguage(this.modeSel.value)),this.codeEl=F(`div.oc-ed-code`,{"data-testid":`editor-code`}),this.fallback=F(`textarea.oc-ed-fallback`,{spellcheck:`false`,"aria-label":`Código`}),this.consoleEl=F(`div.oc-ed-console`,{role:`log`,"aria-live":`polite`,"data-testid":`editor-console`});let n=F(`div.oc-ed-resize`,{title:`Arrastra para cambiar la altura`});this.wireResize(n);let r=F(`div.oc-ed-bar`,{},F(`div.oc-ed-group`,{},A4(`oc-code`),this.nameEl,this.dirtyEl,this.modeSel,this.linkEl),F(`div.oc-ed-group`,{},j4(`Nuevo script`,{text:`Nuevo`,onClick:()=>void this.newDoc(),testid:`ed-new`}),j4(`Abrir de «Mis indicadores»`,{text:`Abrir`,onClick:()=>void this.openFromLibrary(),testid:`ed-open`}),j4(`Guardar en «Mis indicadores» (Ctrl+S)`,{text:`Guardar`,onClick:()=>void this.saveToLibrary(),testid:`ed-save`}),j4(`Duplicar como un script nuevo`,{text:`Duplicar`,onClick:()=>void this.duplicate()}),j4(`Renombrar`,{text:`Renombrar`,onClick:()=>void this.rename()}),j4(`Importar archivo .pine / .js`,{text:`Importar`,onClick:()=>void this.importFiles()}),j4(`Exportar a archivo`,{text:`Exportar`,onClick:()=>this.exportFile()})),F(`div.oc-ed-group`,{},j4(`Ejecutar: agrega o actualiza el indicador vinculado (Ctrl+Enter)`,{icon:`oc-play`,text:`Ejecutar`,cls:`oc-btn-primary`,onClick:()=>void this.run(),testid:`ed-run`}),j4(`Agregar una instancia nueva al gráfico`,{icon:`oc-plus`,text:`Agregar al gráfico`,onClick:()=>void this.addNew(),testid:`ed-add`}),j4(`Actualizar el indicador vinculado con este código`,{text:`Actualizar indicador`,onClick:()=>void this.updateLinked(),testid:`ed-update`}),j4(`Eliminar del gráfico el indicador vinculado`,{icon:`oc-trash`,text:`Eliminar del gráfico`,onClick:()=>this.removeLinked(),testid:`ed-remove`}),j4(`Detener la ejecución de scripts de este modo`,{icon:`oc-stop`,text:`Detener`,onClick:()=>this.stop(),testid:`ed-stop`})),F(`div.oc-ed-group`,{},j4(`Copia un prompt para convertir este código a PineTS con una IA`,{icon:`oc-ai`,text:`Adaptar con IA`,cls:`oc-btn-ai`,onClick:()=>void this.adaptWithAi(),testid:`ed-ai`}),j4(`Abrir ChatGPT en una pestaña nueva`,{text:`ChatGPT`,onClick:()=>window.open(lZ.chatgpt,`_blank`,`noopener,noreferrer`)}),j4(`Abrir Claude en una pestaña nueva`,{text:`Claude`,onClick:()=>window.open(lZ.claude,`_blank`,`noopener,noreferrer`)})),F(`div.oc-ed-group.oc-ed-right`,{},j4(`Maximizar / restaurar`,{text:`⤢`,onClick:()=>this.toggleMaximize()}),j4(`Ocultar editor`,{text:`✕`,onClick:()=>this.close(),testid:`ed-close`}))),i=F(`div.oc-ed-main`,{},this.codeEl,this.consoleEl);this.root=F(`div.oc-editor`,{"data-testid":`pine-editor`},n,r,i),this.root.style.height=`${Math.max(QZ,x4(`editorHeight`,300))}px`,this.root.addEventListener(`keydown`,e=>{(e.ctrlKey||e.metaKey)&&e.key===`Enter`?(e.preventDefault(),this.run()):(e.ctrlKey||e.metaKey)&&(e.key===`s`||e.key===`S`)&&(e.preventDefault(),this.saveToLibrary())}),this.paintHeader(),this.log(`info`,`Editor listo · PineTS ${v4.pinets}. Modo «Pine Script»: v5/v6 nativo. Modo «PineTS (JavaScript)»: requiere tu permiso y corre aislado.`),e.fullscreen.onDidChange(e=>{e&&this.isOpen?(this.hiddenByFullscreen=!0,this.detach()):!e&&this.hiddenByFullscreen&&(this.hiddenByFullscreen=!1,this.attach())})}get isOpen(){return this.undock!==null}attach(){this.undock||(this.undock=this.ctx.dockStrip(this.root,{position:`above-bottombar`}),this.maximized&&this.undock.cover(!0),this.ensureEditor(),requestAnimationFrame(()=>this.editor?.layout()))}detach(){this.undock?.(),this.undock=null}open(){this.attach(),S4(`editorOpen`,!0),setTimeout(()=>this.editor?.focus(),50)}close(){this.persistDoc(),this.detach(),S4(`editorOpen`,!1)}toggle(){this.isOpen?this.close():this.open()}toggleMaximize(){this.maximized=!this.maximized,this.undock?.cover(this.maximized),requestAnimationFrame(()=>this.editor?.layout())}wireResize(e){e.addEventListener(`pointerdown`,e=>{e.preventDefault();let t=e.clientY,n=this.root.getBoundingClientRect().height,r=e=>{let r=Math.min(window.innerHeight-160,Math.max(QZ,n+(t-e.clientY)));this.root.style.height=`${r}px`,this.editor?.layout()},i=()=>{window.removeEventListener(`pointermove`,r),window.removeEventListener(`pointerup`,i),S4(`editorHeight`,Math.round(this.root.getBoundingClientRect().height))};window.addEventListener(`pointermove`,r),window.addEventListener(`pointerup`,i)})}async ensureEditor(){if(!(this.editor||this.monaco)){this.codeEl.append(F(`div.oc-ed-loading`,{text:`Cargando editor…`}));try{let e=await b8e();this.monaco=e,this.codeEl.replaceChildren(),this.editor=e.editor.create(this.codeEl,{value:this.doc.source,language:this.monacoLanguage(),theme:document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`,automaticLayout:!0,minimap:{enabled:!1},fontSize:13,fontFamily:`'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace`,tabSize:4,insertSpaces:!0,scrollBeyondLastLine:!1,renderWhitespace:`selection`,lineNumbers:`on`,wordWrap:`off`,fixedOverflowWidgets:!0}),this.editor.onDidChangeModelContent(()=>{this.doc.source=this.editor.getValue(),this.paintHeader(),window.clearTimeout(this.saveTimer),this.saveTimer=window.setTimeout(()=>this.persistDoc(),600)}),new MutationObserver(()=>{e.editor.setTheme(document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`)}).observe(document.documentElement,{attributes:!0,attributeFilter:[`data-oc-theme`]})}catch(e){console.error(`[editor] Monaco no cargó`,e),this.codeEl.replaceChildren(this.fallback),this.fallback.value=this.doc.source,this.fallback.addEventListener(`input`,()=>{this.doc.source=this.fallback.value,this.paintHeader(),this.persistDoc()}),this.log(`warn`,`No se pudo cargar Monaco; se usa un editor de texto simple.`)}}}monacoLanguage(){return this.doc.language===`pinets-js`?`javascript`:`pine`}source(){return this.editor?this.editor.getValue():this.fallback.isConnected?this.fallback.value:this.doc.source}setSource(e){if(this.doc.source=e,this.editor){let t=this.editor.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.editor.setValue(e)}else this.fallback.value=e;this.clearMarkers()}setLanguage(e){this.doc.language=e;let t=this.editor?.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.paintHeader(),this.persistDoc();let n=SZ(this.source(),e);n&&this.log(`warn`,n)}persistDoc(){this.doc.source=this.source(),S4(`editorDoc`,this.doc)}loadDoc(e){this.doc={...e},this.savedSource=e.libId?GZ(e.libId)?.source??``:``,this.modeSel.value=e.language,this.setSource(e.source),this.lastError=null,this.paintHeader(),this.persistDoc(),this.isOpen||this.open()}linked(){return this.doc.linkedId?this.ctx.chart.indicators().find(e=>e.id===this.doc.linkedId)??null:null}paintHeader(){this.nameEl.textContent=this.doc.name,this.modeSel.value=this.doc.language;let e=!this.doc.libId||this.source()!==this.savedSource;this.dirtyEl.style.visibility=e?`visible`:`hidden`;let t=this.linked();this.linkEl.textContent=t?`vinculado: ${xZ(t.source??``).title}`:`sin vincular al gráfico`,this.linkEl.classList.toggle(`on`,!!t)}async confirmDiscard(){return!(this.doc.libId?this.source()!==this.savedSource:this.source().trim()!==``&&this.source()!==`//@version=6
+          <p class="oc-muted">Ejecuta solo código que entiendas o de fuentes en las que confíes. El permiso vale para este código exacto: si lo modificas, se volverá a pedir.</p>`;let o=document.createElement(`div`);o.className=`oc-dialog-actions`;let s=document.createElement(`button`);s.className=`oc-btn`,s.textContent=`Cancelar`;let c=document.createElement(`button`);c.className=`oc-btn oc-btn-danger`,c.textContent=`Entiendo el riesgo, ejecutar`,o.append(s,c);let l=e=>{i||(i=!0,u.hide(),setTimeout(()=>u.destroy(),300),e?d8e(t).then(()=>r(!0)):r(!1))},u=new r0({title:`Permiso para ejecutar JavaScript`,content:a,footer:o,host:e,onOpenChange:e=>{e||l(!1)}});s.onclick=()=>l(!1),c.onclick=()=>l(!0),u.show()})}var MZ=new Map,f8e=e=>MZ.get(e);async function NZ(e,t,n){let r=SZ(t,n.language);if(r)return{ok:!1,handle:null,error:r};let i=xZ(t),a=n.id??`oc-`+w4(),o=await e.runIndicator(t,{id:a,language:n.language,inputs:n.inputs,props:n.props,...n.language===`pinets-js`?{overlay:i.overlay,title:i.title}:{}});return o.ok&&o.handle?(n.libId&&MZ.set(o.handle.id,n.libId),{ok:!0,handle:o.handle,error:null}):{ok:!1,handle:null,error:o.error?.message??`Error desconocido al ejecutar el script.`}}async function PZ(e,t){let n=SZ(t,e.language??`pine`);if(n)return{ok:!1,handle:e,error:n};let r=await e.updateCode(t);return r.ok?{ok:!0,handle:e,error:null}:{ok:!1,handle:e,error:r.error?.message??`No se pudo actualizar el indicador.`}}var FZ=e=>e.indicators().filter(e=>e.id.startsWith(`oc-`)&&typeof e.source==`string`),IZ=e=>e.source?xZ(e.source).title:e.title,LZ=null,RZ=[`Tendencia`,`Momentum`,`Volatilidad`,`Volumen`,`Señales`,`Estrategias`,`Multi-timeframe`,`Otros`],zZ=`library`,BZ=new T4,VZ=null;function HZ(e){let t=e;if(!t||typeof t.source!=`string`||typeof t.name!=`string`)return null;let n=Date.now();return{id:typeof t.id==`string`&&t.id?t.id:w4(`s`),name:t.name.slice(0,120)||`Sin título`,description:typeof t.description==`string`?t.description.slice(0,500):``,source:t.source,language:t.language===`pinets-js`?`pinets-js`:`pine`,category:typeof t.category==`string`&&t.category?t.category:`Otros`,favorite:t.favorite===!0,createdAt:typeof t.createdAt==`number`?t.createdAt:n,updatedAt:typeof t.updatedAt==`number`?t.updatedAt:n,...typeof t.exampleKey==`string`?{exampleKey:t.exampleKey}:{}}}function UZ(){if(!VZ){let e=x4(zZ,null);e===null?(VZ=[],JZ(!1)):(VZ=(Array.isArray(e)?e:[]).map(HZ).filter(e=>e!==null),g8e(VZ))}return VZ}function WZ(){S4(zZ,VZ),BZ.emit()}var GZ=e=>UZ().find(t=>t.id===e);function KZ(e){let t=Date.now(),n=xZ(e.source),r={id:w4(`s`),name:e.name?.trim()||n.title,description:e.description??``,source:e.source,language:e.language,category:e.category??(n.kind===`strategy`?`Estrategias`:`Otros`),favorite:e.favorite??!1,createdAt:t,updatedAt:t,...e.exampleKey?{exampleKey:e.exampleKey}:{}};return UZ().unshift(r),WZ(),r}function qZ(e,t){let n=GZ(e);if(n)return Object.assign(n,t,{updatedAt:Date.now()}),WZ(),n}function p8e(e){VZ=UZ().filter(t=>t.id!==e),WZ()}function m8e(e){let t=GZ(e);if(t)return KZ({...t,name:`${t.name} (copia)`,favorite:!1,exampleKey:void 0})}var h8e={"sr-breakout-pro":6,"sr-breakout-pro-v2":6,"sr-breakout-pro-v3":5,"sr-osc-pro":1,"sr-indices-pro":1,"sr-smart-money-v6":1,"sr-liquidez-pro":1,"sr-triple-confirmacion":2,"sr-ondas":1,"sr-tendencia-4-24":2,"sr-triple-rango-variable":6,"sr-long-short-135":1,"sr-niveles":2,"sr-zonas":2,"sr-ocs-ai":2,"sr-ocs-osc":2};function g8e(e){let t=!1;for(let[n,r]of Object.entries(h8e)){let i=x4(`lib.seeded.${n}`,0);if((i===!0?1:typeof i==`number`?i:0)>=r)continue;S4(`lib.seeded.${n}`,r);let a=uZ.find(e=>e.key===n);if(!a)continue;let o=Date.now(),s=e.find(e=>e.exampleKey===n);s?s.updatedAt===s.createdAt&&(Object.assign(s,{name:a.name,description:a.description,source:a.source,updatedAt:o,createdAt:o}),t=!0):(e.unshift({id:w4(`s`),name:a.name,description:a.description,source:a.source,language:a.language,category:a.category,favorite:!0,createdAt:o,updatedAt:o,exampleKey:a.key}),t=!0)}t&&S4(zZ,e)}function JZ(e=!0){let t=VZ??UZ(),n=new Set(t.map(e=>e.exampleKey).filter(Boolean)),r=Date.now(),i=0;for(let e of[...uZ].reverse())n.has(e.key)||(t.unshift({id:w4(`s`),name:e.name,description:e.description,source:e.source,language:e.language,category:e.category,favorite:e.key===`demo`,createdAt:r,updatedAt:r,exampleKey:e.key}),i++);return VZ=t,e?WZ():S4(zZ,VZ),i}var _8e=()=>UZ().map(e=>({...e}));function v8e(e){if(!Array.isArray(e))return 0;let t=0;for(let n of e){let e=HZ(n);if(!e)continue;let r=UZ().findIndex(t=>t.id===e.id);r>=0?UZ()[r]=e:UZ().push(e),t++}return WZ(),t}var YZ=e=>e===`pinets-js`?`.js`:`.pine`,XZ=e=>e.normalize(`NFKD`).replace(/[^\w\- .()]+/g,``).trim().replace(/\s+/g,`_`).slice(0,80)||`script`;function ZZ(e,t){return/\.(js|ts|mjs)$/i.test(e)?`pinets-js`:/\.pine$/i.test(e)?`pine`:xZ(t).version===null?`pinets-js`:`pine`}var y8e=null;function b8e(){return y8e??=gZ(()=>import(`./monaco-setup-CW-2AzFp.js`).then(e=>e.setupMonaco()),__vite__mapDeps([0,1]))}var QZ=160,x8e=class{ctx;root;undock=null;monaco=null;editor=null;doc;savedSource;lastError=null;maximized=!1;hiddenByFullscreen=!1;nameEl;dirtyEl;modeSel;codeEl;consoleEl;linkEl;fallback;errorSub=null;saveTimer=0;constructor(e){this.ctx=e;let t=x4(`editorDoc`,null);this.doc=t&&typeof t.source==`string`?t:{name:`Mi indicador`,language:`pine`,source:dZ},this.savedSource=this.doc.libId?GZ(this.doc.libId)?.source??``:``,this.nameEl=F(`span.oc-ed-name`,{title:`Nombre del script`}),this.dirtyEl=F(`span.oc-ed-dirty`,{title:`Cambios sin guardar en la biblioteca`,text:`●`}),this.linkEl=F(`span.oc-ed-link`),this.modeSel=F(`select.oc-select`,{"aria-label":`Modo de ejecución`,"data-testid":`editor-mode`});for(let e of[`pine`,`pinets-js`])this.modeSel.append(F(`option`,{value:e,text:bZ[e]}));this.modeSel.addEventListener(`change`,()=>this.setLanguage(this.modeSel.value)),this.codeEl=F(`div.oc-ed-code`,{"data-testid":`editor-code`}),this.fallback=F(`textarea.oc-ed-fallback`,{spellcheck:`false`,"aria-label":`Código`}),this.consoleEl=F(`div.oc-ed-console`,{role:`log`,"aria-live":`polite`,"data-testid":`editor-console`});let n=F(`div.oc-ed-resize`,{title:`Arrastra para cambiar la altura`});this.wireResize(n);let r=F(`div.oc-ed-bar`,{},F(`div.oc-ed-group`,{},A4(`oc-code`),this.nameEl,this.dirtyEl,this.modeSel,this.linkEl),F(`div.oc-ed-group`,{},j4(`Nuevo script`,{text:`Nuevo`,onClick:()=>void this.newDoc(),testid:`ed-new`}),j4(`Abrir de «Mis indicadores»`,{text:`Abrir`,onClick:()=>void this.openFromLibrary(),testid:`ed-open`}),j4(`Guardar en «Mis indicadores» (Ctrl+S)`,{text:`Guardar`,onClick:()=>void this.saveToLibrary(),testid:`ed-save`}),j4(`Duplicar como un script nuevo`,{text:`Duplicar`,onClick:()=>void this.duplicate()}),j4(`Renombrar`,{text:`Renombrar`,onClick:()=>void this.rename()}),j4(`Importar archivo .pine / .js`,{text:`Importar`,onClick:()=>void this.importFiles()}),j4(`Exportar a archivo`,{text:`Exportar`,onClick:()=>this.exportFile()})),F(`div.oc-ed-group`,{},j4(`Ejecutar: agrega o actualiza el indicador vinculado (Ctrl+Enter)`,{icon:`oc-play`,text:`Ejecutar`,cls:`oc-btn-primary`,onClick:()=>void this.run(),testid:`ed-run`}),j4(`Agregar una instancia nueva al gráfico`,{icon:`oc-plus`,text:`Agregar al gráfico`,onClick:()=>void this.addNew(),testid:`ed-add`}),j4(`Actualizar el indicador vinculado con este código`,{text:`Actualizar indicador`,onClick:()=>void this.updateLinked(),testid:`ed-update`}),j4(`Eliminar del gráfico el indicador vinculado`,{icon:`oc-trash`,text:`Eliminar del gráfico`,onClick:()=>this.removeLinked(),testid:`ed-remove`}),j4(`Detener la ejecución de scripts de este modo`,{icon:`oc-stop`,text:`Detener`,onClick:()=>this.stop(),testid:`ed-stop`})),F(`div.oc-ed-group`,{},j4(`Copia un prompt para convertir este código a PineTS con una IA`,{icon:`oc-ai`,text:`Adaptar con IA`,cls:`oc-btn-ai`,onClick:()=>void this.adaptWithAi(),testid:`ed-ai`}),j4(`Abrir ChatGPT en una pestaña nueva`,{text:`ChatGPT`,onClick:()=>window.open(lZ.chatgpt,`_blank`,`noopener,noreferrer`)}),j4(`Abrir Claude en una pestaña nueva`,{text:`Claude`,onClick:()=>window.open(lZ.claude,`_blank`,`noopener,noreferrer`)})),F(`div.oc-ed-group.oc-ed-right`,{},j4(`Maximizar / restaurar`,{text:`⤢`,onClick:()=>this.toggleMaximize()}),j4(`Ocultar editor`,{text:`✕`,onClick:()=>this.close(),testid:`ed-close`}))),i=F(`div.oc-ed-main`,{},this.codeEl,this.consoleEl);this.root=F(`div.oc-editor`,{"data-testid":`pine-editor`},n,r,i),this.root.style.height=`${Math.max(QZ,x4(`editorHeight`,300))}px`,this.root.addEventListener(`keydown`,e=>{(e.ctrlKey||e.metaKey)&&e.key===`Enter`?(e.preventDefault(),this.run()):(e.ctrlKey||e.metaKey)&&(e.key===`s`||e.key===`S`)&&(e.preventDefault(),this.saveToLibrary())}),this.paintHeader(),this.log(`info`,`Editor listo · PineTS ${v4.pinets}. Modo «Pine Script»: v5/v6 nativo. Modo «PineTS (JavaScript)»: requiere tu permiso y corre aislado.`),e.fullscreen.onDidChange(e=>{e&&this.isOpen?(this.hiddenByFullscreen=!0,this.detach()):!e&&this.hiddenByFullscreen&&(this.hiddenByFullscreen=!1,this.attach())})}get isOpen(){return this.undock!==null}attach(){this.undock||(this.undock=this.ctx.dockStrip(this.root,{position:`above-bottombar`}),this.maximized&&this.undock.cover(!0),this.ensureEditor(),requestAnimationFrame(()=>this.editor?.layout()))}detach(){this.undock?.(),this.undock=null}open(){this.attach(),S4(`editorOpen`,!0),setTimeout(()=>this.editor?.focus(),50)}close(){this.persistDoc(),this.detach(),S4(`editorOpen`,!1)}toggle(){this.isOpen?this.close():this.open()}toggleMaximize(){this.maximized=!this.maximized,this.undock?.cover(this.maximized),requestAnimationFrame(()=>this.editor?.layout())}wireResize(e){e.addEventListener(`pointerdown`,e=>{e.preventDefault();let t=e.clientY,n=this.root.getBoundingClientRect().height,r=e=>{let r=Math.min(window.innerHeight-160,Math.max(QZ,n+(t-e.clientY)));this.root.style.height=`${r}px`,this.editor?.layout()},i=()=>{window.removeEventListener(`pointermove`,r),window.removeEventListener(`pointerup`,i),S4(`editorHeight`,Math.round(this.root.getBoundingClientRect().height))};window.addEventListener(`pointermove`,r),window.addEventListener(`pointerup`,i)})}async ensureEditor(){if(!(this.editor||this.monaco)){this.codeEl.append(F(`div.oc-ed-loading`,{text:`Cargando editor…`}));try{let e=await b8e();this.monaco=e,this.codeEl.replaceChildren(),this.editor=e.editor.create(this.codeEl,{value:this.doc.source,language:this.monacoLanguage(),theme:document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`,automaticLayout:!0,minimap:{enabled:!1},fontSize:13,fontFamily:`'JetBrains Mono', 'Cascadia Code', Consolas, 'Courier New', monospace`,tabSize:4,insertSpaces:!0,scrollBeyondLastLine:!1,renderWhitespace:`selection`,lineNumbers:`on`,wordWrap:`off`,fixedOverflowWidgets:!0}),this.editor.onDidChangeModelContent(()=>{this.doc.source=this.editor.getValue(),this.paintHeader(),window.clearTimeout(this.saveTimer),this.saveTimer=window.setTimeout(()=>this.persistDoc(),600)}),new MutationObserver(()=>{e.editor.setTheme(document.documentElement.dataset.ocTheme===`light`?`oc-light`:`oc-dark`)}).observe(document.documentElement,{attributes:!0,attributeFilter:[`data-oc-theme`]})}catch(e){console.error(`[editor] Monaco no cargó`,e),this.codeEl.replaceChildren(this.fallback),this.fallback.value=this.doc.source,this.fallback.addEventListener(`input`,()=>{this.doc.source=this.fallback.value,this.paintHeader(),this.persistDoc()}),this.log(`warn`,`No se pudo cargar Monaco; se usa un editor de texto simple.`)}}}monacoLanguage(){return this.doc.language===`pinets-js`?`javascript`:`pine`}source(){return this.editor?this.editor.getValue():this.fallback.isConnected?this.fallback.value:this.doc.source}setSource(e){if(this.doc.source=e,this.editor){let t=this.editor.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.editor.setValue(e)}else this.fallback.value=e;this.clearMarkers()}setLanguage(e){this.doc.language=e;let t=this.editor?.getModel();t&&this.monaco&&this.monaco.editor.setModelLanguage(t,this.monacoLanguage()),this.paintHeader(),this.persistDoc();let n=SZ(this.source(),e);n&&this.log(`warn`,n)}persistDoc(){this.doc.source=this.source(),S4(`editorDoc`,this.doc)}loadDoc(e){this.doc={...e},this.savedSource=e.libId?GZ(e.libId)?.source??``:``,this.modeSel.value=e.language,this.setSource(e.source),this.lastError=null,this.paintHeader(),this.persistDoc(),this.isOpen||this.open()}linked(){return this.doc.linkedId?this.ctx.chart.indicators().find(e=>e.id===this.doc.linkedId)??null:null}paintHeader(){this.nameEl.textContent=this.doc.name,this.modeSel.value=this.doc.language;let e=!this.doc.libId||this.source()!==this.savedSource;this.dirtyEl.style.visibility=e?`visible`:`hidden`;let t=this.linked();this.linkEl.textContent=t?`vinculado: ${xZ(t.source??``).title}`:`sin vincular al gráfico`,this.linkEl.classList.toggle(`on`,!!t)}async confirmDiscard(){return!(this.doc.libId?this.source()!==this.savedSource:this.source().trim()!==``&&this.source()!==`//@version=6
 indicator("Mi indicador", overlay=true)
 len = input.int(20, "Longitud", minval=1)
 plot(ta.sma(close, len), "SMA", color=#7b61ff, linewidth=2)
