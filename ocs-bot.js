@@ -105,15 +105,18 @@
   var TF_TXT = { '5': '5M', '15': '15M', '60': '1H' };
   var di = function (t) { txt = t; pinta(); };
 
-  async function enviaTelegram(texto) {
-    if (!C.tg) return false;
+  var DEFAULT_WORKER = 'https://sr-breakout-bot.larasgamers.workers.dev';
+  async function enviaTelegram(texto, forzar) {
+    if (!C.tg && !forzar) return { ok: false, why: 'Telegram desmarcado en OCS AI' };
     try {
       var tgCfg = JSON.parse(localStorage.getItem('oc.trade.tgShare') || '{}');
-      var url = (tgCfg.workerUrl || '').replace(/\/+$/, ''), key = (tgCfg.key || '').trim();
-      if (!url || !key) return false;
+      var url = (tgCfg.workerUrl || DEFAULT_WORKER).replace(/\/+$/, ''), key = (tgCfg.key || '').trim();
+      if (!key) return { ok: false, why: 'Falta tu clave TEST_KEY arriba (en Compartir en Telegram)' };
       var r = await fetch(url + '/relay?k=' + encodeURIComponent(key), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: texto }) });
-      return r.ok;
-    } catch (e) { return false; }
+      if (!r.ok) return { ok: false, why: 'Worker HTTP ' + r.status };
+      var j = await r.json().catch(function () { return {}; });
+      return j && j.sent ? { ok: true } : { ok: false, why: 'El Worker no confirmó envío (revisa TEST_KEY / TG_TOKEN)' };
+    } catch (e) { return { ok: false, why: 'Error de red: ' + (e && e.message || e) }; }
   }
 
   function msgSRSignal(sym, sig) {
@@ -206,7 +209,8 @@
               var nuevaPos = T.cuenta().positions.find(function (p) { return p.symbol === sym && p.bot === 'ocs'; });
               if (nuevaPos) { S.meta[nuevaPos.id] = { symbol: sym, dir: res.open.dir, entry: res.open.entry, tps: res.open.tp.slice(), tf: TF_TXT[C.tf] }; S.tpNotif[nuevaPos.id] = 0; pon('sr.ocsbot.estado', S); }
               T.avisa('OCS AI ' + (res.open.dir > 0 ? 'LARGO' : 'CORTO') + ' en ' + sym.replace('BINANCE:', '') + ' (' + TF_TXT[C.tf] + ')');
-              await enviaTelegram(msgSRSignal(sym, res.open));
+              var tgRes = await enviaTelegram(msgSRSignal(sym, res.open));
+              if (!tgRes.ok && C.tg) T.avisa('OCS AI Telegram: ' + tgRes.why);
             }
           }
         } catch (e) {}
@@ -248,9 +252,28 @@
 
     ui.b = el('button', 'oc-btn oc-btn-primary sr-send'); ui.b.type = 'button';
     ui.b.onclick = function () { C.on = !C.on; pon('sr.ocsbot', C); di(C.on ? 'Activado · revisando pares…' : 'En pausa'); if (C.on) revisa(); };
+    var rowBtns = el('div', 'sr-two');
+    var bTest = el('button', 'oc-btn', 'Probar Telegram OCS'); bTest.type = 'button';
+    bTest.onclick = async function () {
+      di('Probando envío al canal…');
+      var r = await enviaTelegram('✅ SR OCS AI conectado con tu canal de Telegram (Solo BTC · ' + TF_TXT[C.tf] + ').', true);
+      di(r.ok ? '✅ Mensaje de prueba enviado al canal' : '❌ ' + r.why);
+    };
+    var bResend = el('button', 'oc-btn', 'Enviar abierta al canal'); bResend.type = 'button';
+    bResend.onclick = async function () {
+      var pos = T.cuenta().positions.find(function (p) { return p.bot === 'ocs'; });
+      if (!pos) { di('No hay ninguna posición de OCS AI abierta ahora.'); return; }
+      var meta = S.meta[pos.id] || { symbol: pos.symbol, dir: pos.side, entry: pos.entry, tps: (pos.tps && pos.tps.length) ? pos.tps : [pos.tp || pos.entry] };
+      var tps = meta.tps.slice(); while (tps.length < 5) tps.push(tps[tps.length - 1]);
+      var sig = { dir: pos.side, entry: pos.entry, sl0: pos.sl || pos.entry, tp: tps, score: 60 };
+      di('Enviando posición abierta al canal…');
+      var r = await enviaTelegram(msgSRSignal(pos.symbol, sig), true);
+      di(r.ok ? '✅ Señal abierta enviada al canal' : '❌ ' + r.why);
+    };
+    rowBtns.append(bTest, bResend);
     ui.t = el('div', 'oc-muted'); ui.t.setAttribute('role', 'status');
 
-    caja.append(row1, row2, ck, ui.b, ui.t);
+    caja.append(row1, row2, ck, ui.b, rowBtns, ui.t);
     nq.parentNode.insertBefore(caja, nq.nextSibling);
     pinta();
   }
