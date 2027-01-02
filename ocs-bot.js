@@ -93,10 +93,11 @@
     return { state: state, open: tr, score: score[n - 1] || 0 };
   }
 
-  var T, C = { on: false, mkt: 'btceth', tf: '60', sens: 'med', riesgo: 1, lev: 10, tg: true }, S = { hechas: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
+  var T, C = { on: false, mkt: 'btceth', tf: '60', sens: 'med', riesgo: 1, lev: 10, tg: true }, S = { hechas: {}, meta: {}, tpNotif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
   var lee = function (k, o) { try { Object.assign(o, JSON.parse(localStorage.getItem(k))); } catch (e) {} };
   var pon = function (k, o) { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
   lee('sr.ocsbot', C); lee('sr.ocsbot.estado', S);
+  if (!S.meta) S.meta = {}; if (!S.tpNotif) S.tpNotif = {};
   var dec = function (p) { return p >= 1000 ? 2 : p >= 10 ? 3 : p >= 1 ? 4 : 5; };
   var fp = function (p) { return Number(p).toFixed(dec(Math.abs(p))); };
   var SYMS_MAP = { btc: ['BINANCE:BTCUSDT'], btceth: ['BINANCE:BTCUSDT', 'BINANCE:ETHUSDT'], top5: ['BINANCE:BTCUSDT', 'BINANCE:ETHUSDT', 'BINANCE:SOLUSDT', 'BINANCE:BNBUSDT', 'BINANCE:XRPUSDT'] };
@@ -127,6 +128,54 @@
       + '📊 Puntaje consenso: ' + Math.round(sig.score) + '/100 · Auto-operado por SR Terminal Pro';
   }
 
+  function msgTP(sym, meta, k, px) {
+    var clean = sym.replace(/^[A-Z]+:/, ''), par = clean.replace(/(USDT|USDC)$/, '/$1'), nom = clean.replace(/(USDT|USDC)$/, '');
+    var pct = ((px - meta.entry) * meta.dir / meta.entry * 100).toFixed(2);
+    var extra = k === 1 ? '\n🛡️ Stop movido a Break-Even (' + fp(meta.entry) + ')' : k === 2 ? '\n📈 Stop adaptativo activado' : k >= 4 ? '\n🏆 Objetivo final alcanzado' : '';
+    return '✅ SR OCS AI · ' + nom + ' ' + (meta.tf || TF_TXT[C.tf]) + ' · T' + k + ' COBRADO ✓\n\n'
+      + '#' + par + ' · ' + (meta.dir > 0 ? 'LARGO' : 'CORTO') + '\n'
+      + '🎯 Objetivo T' + k + ' alcanzado en ' + fp(px) + ' (+' + pct + ' %)\n'
+      + 'Entrada: ' + fp(meta.entry) + extra;
+  }
+
+  function revisaTPs() {
+    if (!T || !T.lleva()) return;
+    var posList = T.cuenta().positions.filter(function (p) { return p.bot === 'ocs'; });
+    var activos = {};
+    posList.forEach(function (p) {
+      activos[p.id] = 1;
+      var meta = S.meta[p.id];
+      if (!meta) {
+        var tps = (p.tps && p.tps.length) ? p.tps.slice() : (p.tp ? [p.tp] : []);
+        meta = S.meta[p.id] = { symbol: p.symbol, dir: p.side, entry: p.entry, tps: tps, tf: TF_TXT[C.tf] };
+        pon('sr.ocsbot.estado', S);
+      }
+      var px = T.precio(p.symbol); if (px == null || !meta.tps || !meta.tps.length) return;
+      var prev = S.tpNotif[p.id] || 0, nuevo = prev;
+      for (var k = prev; k < meta.tps.length; k++) {
+        if (meta.dir > 0 ? px >= meta.tps[k] : px <= meta.tps[k]) nuevo = k + 1; else break;
+      }
+      if (nuevo > prev) {
+        S.tpNotif[p.id] = nuevo; pon('sr.ocsbot.estado', S);
+        var hitPx = meta.tps[nuevo - 1];
+        T.avisa('OCS AI T' + nuevo + ' cobrado en ' + p.symbol.replace('BINANCE:', '') + ' @ ' + fp(hitPx));
+        enviaTelegram(msgTP(p.symbol, meta, nuevo, hitPx));
+      }
+    });
+    // Si una posición de OCS se cerró por último TP en historial, avisar si aún no se envió
+    var hist = T.cuenta().history || [];
+    Object.keys(S.meta).forEach(function (id) {
+      if (activos[id]) return;
+      var meta = S.meta[id], prev = S.tpNotif[id] || 0;
+      var h = hist.find(function (x) { return String(x.id) === String(id) || (x.symbol === meta.symbol && Math.abs(x.entry - meta.entry) < meta.entry * 0.0005); });
+      if (h && meta.tps && meta.tps.length && prev < meta.tps.length && /TP/i.test(String(h.reason || ''))) {
+        var kFin = meta.tps.length;
+        enviaTelegram(msgTP(meta.symbol, meta, kFin, h.exit || meta.tps[kFin - 1]));
+      }
+      delete S.meta[id]; delete S.tpNotif[id]; pon('sr.ocsbot.estado', S);
+    });
+  }
+
   async function revisa() {
     if (ocupado || !T || !C.on) return;
     if (!T.lleva()) { di('Lo lleva otra pestaña abierta de SR Terminal'); return; }
@@ -154,6 +203,8 @@
             S.hechas[key] = Date.now(); pon('sr.ocsbot.estado', S);
             if (!err) {
               abiertas++;
+              var nuevaPos = T.cuenta().positions.find(function (p) { return p.symbol === sym && p.bot === 'ocs'; });
+              if (nuevaPos) { S.meta[nuevaPos.id] = { symbol: sym, dir: res.open.dir, entry: res.open.entry, tps: res.open.tp.slice(), tf: TF_TXT[C.tf] }; S.tpNotif[nuevaPos.id] = 0; pon('sr.ocsbot.estado', S); }
               T.avisa('OCS AI ' + (res.open.dir > 0 ? 'LARGO' : 'CORTO') + ' en ' + sym.replace('BINANCE:', '') + ' (' + TF_TXT[C.tf] + ')');
               await enviaTelegram(msgSRSignal(sym, res.open));
             }
@@ -193,7 +244,7 @@
 
     var ck = el('label', 'oc-check'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !!C.tg;
     cb.onchange = function () { C.tg = cb.checked; pon('sr.ocsbot', C); };
-    ck.append(cb, el('span', '', 'Reenviar señales OCS AI al canal de Telegram (SRSignal)'));
+    ck.append(cb, el('span', '', 'Reenviar señales y TPs (T1–T5) al canal de Telegram (SRSignal)'));
 
     ui.b = el('button', 'oc-btn oc-btn-primary sr-send'); ui.b.type = 'button';
     ui.b.onclick = function () { C.on = !C.on; pon('sr.ocsbot', C); di(C.on ? 'Activado · revisando pares…' : 'En pausa'); if (C.on) revisa(); };
@@ -212,6 +263,6 @@
 
   var arranca = setInterval(function () {
     T = raiz.srTrade; if (!T || !T.velas) return; clearInterval(arranca);
-    monta(); setInterval(monta, 1500); setInterval(revisa, 60000); setTimeout(revisa, 5000);
+    monta(); setInterval(monta, 1500); setInterval(revisaTPs, 4000); setInterval(revisa, 60000); setTimeout(revisa, 5000);
   }, 400);
 })(typeof window !== 'undefined' ? window : globalThis);
