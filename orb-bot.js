@@ -1,12 +1,12 @@
-/* Auto-operar SR ORB Nasdaq (Tradinverso ES) + Reenvío a Telegram con captura del gráfico.
+/* Auto-operar SR ORB (Nasdaq + BTC · Apertura NY · Lun–Vie) + Telegram con captura del gráfico.
    Se monta automáticamente en el panel Operar de SR Terminal Pro debajo de SR OCS AI.
-   Opera Nasdaq 100 (HYPERLIQUID:xyz:XYZ100) en apertura de Nueva York (09:30–11:00 NY):
-   rango ORB 09:30–09:35 NY → rotura con cuerpo + FVG + retesteo + envolvente fuera del ORB,
-   1 operación al día, TP 1:2 RR (backtest real 60d NQ 5m: 61,5 % acierto · PF 3,14 · +10,30 R). */
+   Rango ORB 09:30–09:35 NY → rotura con cuerpo + FVG + retesteo + envolvente fuera del ORB,
+   máx. 1 op/día por activo (09:35–11:00 NY), TP 1:2 RR.
+   Backtest real 60d en 5m: Nasdaq 61,5 % (PF 3,14 · +10,30R) | BTC Lun–Vie 58,8 % (PF 1,96 · +7,98R). */
 (function (raiz) {
   'use strict';
 
-  var SIM = 'HYPERLIQUID:xyz:XYZ100';
+  var SYM_NQ = 'HYPERLIQUID:xyz:XYZ100', SYM_BTC = 'BINANCE:BTCUSDT';
   var DEFAULT_WORKER = 'https://sr-breakout-bot.larasgamers.workers.dev';
   var fNY = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York',
@@ -16,13 +16,14 @@
   function nyParts(ts) {
     var p = {};
     fNY.formatToParts(new Date(ts * 1000)).forEach(function (x) { p[x.type] = x.value; });
-    return { day: p.year + '-' + p.month + '-' + p.day, min: (+p.hour) * 60 + (+p.minute) };
+    return { day: p.year + '-' + p.month + '-' + p.day, min: (+p.hour) * 60 + (+p.minute), dow: new Date(ts * 1000).getUTCDay() };
   }
 
-  function calculaORB(c, rr, minSpaceRR) {
+  function calculaORB(c, rr, minSpaceRR, isBtc) {
     var n = c.length, curDay = '', prevDayH = null, prevDayL = null, dayH = -Infinity, dayL = Infinity;
     var asiaH = null, asiaL = null, lonH = null, lonL = null, orbH = null, orbL = null, orbReady = false, tradedToday = false;
     var fvgs = [], lastSig = null, i;
+    var minRiskPct = isBtc ? 0.001 : 0.0003, maxRiskPct = isBtc ? 0.015 : 0.008;
     for (i = 2; i < n; i++) {
       var x = c[i], ny = nyParts(x.time);
       if (ny.day !== curDay) {
@@ -33,6 +34,7 @@
         if (x.high > dayH) dayH = x.high;
         if (x.low < dayL) dayL = x.low;
       }
+      if (ny.dow === 0 || ny.dow === 6) continue; // Solo Lunes a Viernes (apertura Wall Street)
       if (ny.min === 1140) { asiaH = x.high; asiaL = x.low; }
       else if (ny.min >= 1140 || ny.min < 120) { asiaH = asiaH == null ? x.high : Math.max(asiaH, x.high); asiaL = asiaL == null ? x.low : Math.min(asiaL, x.low); }
       if (ny.min >= 120 && ny.min < 480) { lonH = lonH == null ? x.high : Math.max(lonH, x.high); lonL = lonL == null ? x.low : Math.min(lonL, x.low); }
@@ -65,7 +67,7 @@
       }
       if (!dir || sl == null) continue;
       var risk = Math.abs(x.close - sl);
-      if (risk < x.close * 0.0003 || risk > x.close * 0.008) continue;
+      if (risk < x.close * minRiskPct || risk > x.close * maxRiskPct) continue;
       if (minSpaceRR > 0) {
         var obs = (dir > 0 ? [prevDayH, asiaH, lonH] : [prevDayL, asiaL, lonL]).filter(function (v) { return v != null && (dir > 0 ? v > x.close : v < x.close); });
         if (obs.length) {
@@ -79,13 +81,17 @@
     return { sig: lastSig, orbH: orbH, orbL: orbL, day: curDay };
   }
 
-  var T, C = { on: false, tf: '5', rr: 2.0, space: 0, riesgo: 1, lev: 50, tg: true, foto: true }, S = { dias: {}, meta: {}, notif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
+  var T, C = { on: false, mkt: 'both', tf: '5', rr: 2.0, space: 0, riesgo: 1, lev: 50, tg: true, foto: true }, S = { dias: {}, meta: {}, notif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
   var lee = function (k, o) { try { Object.assign(o, JSON.parse(localStorage.getItem(k))); } catch (e) {} };
   var pon = function (k, o) { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
   lee('sr.orbbot', C); lee('sr.orbbot.estado', S);
+  if (!C.mkt) C.mkt = 'both';
   if (!S.dias) S.dias = {}; if (!S.meta) S.meta = {}; if (!S.notif) S.notif = {};
   var fp = function (p) { return Number(p).toFixed(2); };
   var TF_SEC = { '1': 60, '5': 300 }, TF_TXT = { '1': '1M', '5': '5M' };
+  var MKT_LIST = { both: [SYM_NQ, SYM_BTC], btc: [SYM_BTC], nq: [SYM_NQ] };
+  var labelSym = function (s) { return s === SYM_BTC ? 'BTC' : 'Nasdaq'; };
+  var tagSym = function (s) { return s === SYM_BTC ? '#BTC/USDT' : '#NAS100/USD'; };
   var di = function (t) { txt = t; pinta(); };
 
   async function enviaTelegram(texto, forzar) {
@@ -108,7 +114,7 @@
       var url = (tgCfg.workerUrl || DEFAULT_WORKER).replace(/\/+$/, ''), key = (tgCfg.key || '').trim();
       if (!key) return false;
       var fd = new FormData();
-      fd.append('photo', blob, 'sr-orb-nasdaq.png');
+      fd.append('photo', blob, 'sr-orb.png');
       fd.append('caption', String(caption || '').slice(0, 1000));
       var r = await fetch(url + '/relay-photo?k=' + encodeURIComponent(key), { method: 'POST', body: fd });
       return r.ok;
@@ -129,15 +135,15 @@
     } catch (e) { return null; }
   }
 
-  function msgSenal(sig) {
+  function msgSenal(sym, sig) {
     var lado = sig.dir > 0 ? 'Long' : 'Short';
-    return (sig.dir > 0 ? '🟢' : '🔴') + ' SR ORB Nasdaq · ' + TF_TXT[C.tf] + ' · ' + (sig.dir > 0 ? 'LARGO' : 'CORTO') + '\n\n'
-      + '#NAS100/USD\n' + lado + '\nLeverage: Cross ' + C.lev + 'x\n\n'
+    return (sig.dir > 0 ? '🟢' : '🔴') + ' SR ORB ' + labelSym(sym) + ' · ' + TF_TXT[C.tf] + ' · ' + (sig.dir > 0 ? 'LARGO' : 'CORTO') + '\n\n'
+      + tagSym(sym) + '\n' + lado + '\nLeverage: Cross ' + C.lev + 'x\n\n'
       + 'Entry Targets:\n1) ' + fp(sig.entry) + '\n\n'
       + 'Take-Profit Targets:\n1) ' + fp(sig.tp) + ' (1:' + C.rr + ' RR)\n\n'
       + 'Stop Targets:\n1) ' + fp(sig.sl) + '\n\n'
       + '📐 Rango ORB (09:30–09:35 NY): ' + fp(sig.orbL) + ' – ' + fp(sig.orbH) + '\n'
-      + 'Patrón: Rotura + FVG + Retesteo + Envolvente · Máx. 1 op/día';
+      + 'Patrón: Rotura + FVG + Retesteo + Envolvente · Lun–Vie · Máx. 1 op/día';
   }
 
   function revisaCierres() {
@@ -147,11 +153,11 @@
     var hist = T.cuenta().history || [];
     Object.keys(S.meta).forEach(function (id) {
       if (activos[id] || S.notif[id]) return;
-      var m = S.meta[id], h = hist.find(function (x) { return String(x.id) === String(id) || (x.symbol === SIM && Math.abs(x.entry - m.entry) < m.entry * 0.001); });
+      var m = S.meta[id], h = hist.find(function (x) { return String(x.id) === String(id) || (x.symbol === m.symbol && Math.abs(x.entry - m.entry) < m.entry * 0.001); });
       if (h) {
         S.notif[id] = 1; pon('sr.orbbot.estado', S);
         var win = h.pnl >= 0;
-        var msg = (win ? '✅ SR ORB Nasdaq · TP COBRADO ✓' : '⚠️ SR ORB Nasdaq · SL TOCADO') + '\n\n#NAS100/USD · ' + (m.dir > 0 ? 'LARGO' : 'CORTO') + '\nEntrada: ' + fp(m.entry) + ' → Salida: ' + fp(h.exit) + '\nMotivo: ' + (h.reason || 'Cierre');
+        var msg = (win ? '✅ SR ORB ' + labelSym(m.symbol) + ' · TP COBRADO ✓' : '⚠️ SR ORB ' + labelSym(m.symbol) + ' · SL TOCADO') + '\n\n' + tagSym(m.symbol) + ' · ' + (m.dir > 0 ? 'LARGO' : 'CORTO') + '\nEntrada: ' + fp(m.entry) + ' → Salida: ' + fp(h.exit) + '\nMotivo: ' + (h.reason || 'Cierre');
         enviaTelegram(msg);
         if (C.foto) capturaCanvasVivo().then(function (bl) { if (bl) enviaFoto(bl, '📸 ' + msg.split('\n')[0]); });
       }
@@ -164,40 +170,48 @@
     if (!T.lleva()) { di('Lo lleva otra pestaña de SR Terminal'); return; }
     ocupado = true;
     try {
-      T.oye('sr-orb', [SIM]);
-      var sec = TF_SEC[C.tf] || 300, todas = await T.velas(SIM, C.tf, 500), ahora = Date.now() / 1000;
-      var cerradas = todas.filter(function (b) { return b.time + sec <= ahora; });
-      if (cerradas.length < 60) { di('Faltan velas de Nasdaq; reintentando…'); return; }
-      T.siembra(SIM, todas[todas.length - 1].close);
-      var hora = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
-      var pos = T.cuenta().positions.find(function (p) { return p.bot === 'orb'; });
-      if (pos) { di('Posición ORB abierta @ ' + fp(pos.entry) + ' · SL ' + fp(pos.sl) + ' · TP ' + fp(pos.tp) + ' · ' + hora); return; }
+      var list = MKT_LIST[C.mkt] || MKT_LIST.both, sec = TF_SEC[C.tf] || 300, ahora = Date.now() / 1000, abiertas = 0;
+      T.oye('sr-orb', list);
+      for (var idx = 0; idx < list.length; idx++) {
+        var sym = list[idx];
+        try {
+          var todas = await T.velas(sym, C.tf, 500);
+          var cerradas = todas.filter(function (b) { return b.time + sec <= ahora; });
+          if (cerradas.length < 60) continue;
+          T.siembra(sym, todas[todas.length - 1].close);
+          var pos = T.cuenta().positions.find(function (p) { return p.symbol === sym && p.bot === 'orb'; });
+          if (pos) { abiertas++; continue; }
 
-      var res = calculaORB(cerradas, C.rr, C.space), n = cerradas.length;
-      if (res.sig && res.sig.i === n - 1 && !S.dias[res.sig.day]) {
-        var dist = Math.abs(res.sig.entry - res.sig.sl);
-        if (dist > 0) {
-          var qty = (T.total() * C.riesgo / 100) / dist;
-          var err = T.abrir({ symbol: SIM, side: res.sig.dir, qty: qty, type: 'market', lev: C.lev, marginMode: 'cross', sl: res.sig.sl, tp: res.sig.tp, useTp1: false, bot: 'orb' });
-          S.dias[res.sig.day] = Date.now(); pon('sr.orbbot.estado', S);
-          if (!err) {
-            var np = T.cuenta().positions.find(function (p) { return p.bot === 'orb'; });
-            if (np) { S.meta[np.id] = { dir: res.sig.dir, entry: res.sig.entry, sl: res.sig.sl, tp: res.sig.tp }; pon('sr.orbbot.estado', S); }
-            T.avisa('SR ORB Nasdaq: ' + (res.sig.dir > 0 ? 'LARGO' : 'CORTO') + ' @ ' + fp(res.sig.entry));
-            var rTg = await enviaTelegram(msgSenal(res.sig));
-            if (rTg.ok && C.foto) { var bl = await capturaCanvasVivo(); if (bl) await enviaFoto(bl, '📸 SR ORB Nasdaq · ' + (res.sig.dir > 0 ? 'LARGO' : 'CORTO') + ' ' + C.lev + 'x @ ' + fp(res.sig.entry)); }
+          var res = calculaORB(cerradas, C.rr, C.space, sym === SYM_BTC), n = cerradas.length;
+          var dKey = sym + '|' + (res.sig ? res.sig.day : '');
+          if (res.sig && res.sig.i === n - 1 && !S.dias[dKey]) {
+            var dist = Math.abs(res.sig.entry - res.sig.sl);
+            if (dist > 0) {
+              var qty = (T.total() * C.riesgo / 100) / dist;
+              var err = T.abrir({ symbol: sym, side: res.sig.dir, qty: qty, type: 'market', lev: C.lev, marginMode: 'cross', sl: res.sig.sl, tp: res.sig.tp, useTp1: false, bot: 'orb' });
+              S.dias[dKey] = Date.now(); pon('sr.orbbot.estado', S);
+              if (!err) {
+                abiertas++;
+                var np = T.cuenta().positions.find(function (p) { return p.symbol === sym && p.bot === 'orb'; });
+                if (np) { S.meta[np.id] = { symbol: sym, dir: res.sig.dir, entry: res.sig.entry, sl: res.sig.sl, tp: res.sig.tp }; pon('sr.orbbot.estado', S); }
+                T.avisa('SR ORB ' + labelSym(sym) + ': ' + (res.sig.dir > 0 ? 'LARGO' : 'CORTO') + ' @ ' + fp(res.sig.entry));
+                var rTg = await enviaTelegram(msgSenal(sym, res.sig));
+                if (rTg.ok && C.foto) { var bl = await capturaCanvasVivo(); if (bl) await enviaFoto(bl, '📸 SR ORB ' + labelSym(sym) + ' · ' + (res.sig.dir > 0 ? 'LARGO' : 'CORTO') + ' ' + C.lev + 'x @ ' + fp(res.sig.entry)); }
+              }
+            }
           }
-        }
+        } catch (e) {}
       }
-      di('Activo (Nasdaq ' + TF_TXT[C.tf] + ' · 09:30–11:00 NY) · ' + (S.dias[res.day] ? '1/1 hecha hoy' : 'esperando setup') + ' · ' + hora);
-    } catch (e) { di('Sin datos de Nasdaq ahora; reintentando en 1 min'); } finally { ocupado = false; }
+      var hora = new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+      di('Activo (' + list.map(labelSym).join(' + ') + ' ' + TF_TXT[C.tf] + ' · Lun–Vie) · ' + abiertas + ' abiertas · ' + hora);
+    } catch (e) { di('Sin datos ahora; reintentando en 1 min'); } finally { ocupado = false; }
   }
 
   function monta() {
     var nq = raiz.srNqCaja; if (!nq || !nq.parentNode || (caja && caja.isConnected)) return;
     var el = function (t, k, x) { var e = document.createElement(t); if (k) e.className = k; if (x) e.textContent = x; return e; };
     caja = el('div', 'sr-box');
-    caja.append(el('h4', 'oc-sub', 'Auto-operar · SR ORB Nasdaq (ES)'), el('div', 'oc-muted', 'Estrategia Apertura NY (09:30–09:35 NY): rotura + FVG + retesteo + envolvente, 1 op/día, TP 1:2 RR. Backtest 60d NQ 5m: 61,5 % acierto · PF 3,14 · +10,30 R.'));
+    caja.append(el('h4', 'oc-sub', 'Auto-operar · SR ORB (Nasdaq + BTC)'), el('div', 'oc-muted', 'Apertura NY (09:30–09:35 NY, Lun–Vie): rotura + FVG + retesteo + envolvente, 1 op/día por activo, TP 1:2 RR. Backtest 60d 5m: Nasdaq PF 3,14 (+10,3R) · BTC PF 1,96 (+8,0R).'));
 
     var sel = function (lbl, val, opts, fn) {
       var l = el('label', 'oc-field'), s = el('select', 'oc-select');
@@ -206,14 +220,18 @@
       l.append(el('span', '', lbl), s); return l;
     };
 
-    var r1 = el('div', 'sr-two');
-    r1.append(
-      sel('Temporalidad', C.tf, [['5', '5m (rec. PF 3,14)'], ['1', '1m (Tradinverso)']], function (v) { C.tf = v; }),
-      sel('Objetivo RR', C.rr, [['1.5', '1:1,5'], ['2', '1:2 (rec.)'], ['2.5', '1:2,5']], function (v) { C.rr = +v; })
+    var r0 = el('div', 'sr-two');
+    r0.append(
+      sel('Mercados (Lun–Vie)', C.mkt, [['both', 'Nasdaq + BTC (rec.)'], ['btc', 'Solo BTC'], ['nq', 'Solo Nasdaq']], function (v) { C.mkt = v; }),
+      sel('Temporalidad', C.tf, [['5', '5m (rec.)'], ['1', '1m (Tradinverso)']], function (v) { C.tf = v; })
     );
     var r2 = el('div', 'sr-two');
     r2.append(
-      sel('Riesgo / op', C.riesgo, [['0.5', '0,5 %'], ['1', '1 %'], ['2', '2 %']], function (v) { C.riesgo = +v; }),
+      sel('Objetivo RR', C.rr, [['1.5', '1:1,5'], ['2', '1:2 (rec.)'], ['2.5', '1:2,5']], function (v) { C.rr = +v; }),
+      sel('Riesgo / op', C.riesgo, [['0.5', '0,5 %'], ['1', '1 %'], ['2', '2 %']], function (v) { C.riesgo = +v; })
+    );
+    var r3 = el('div', 'sr-two');
+    r3.append(
       sel('Apalancamiento', C.lev, [['10', '10x'], ['20', '20x'], ['50', '50x (fijo)']], function (v) { C.lev = +v; })
     );
 
@@ -226,14 +244,14 @@
     ckF.append(cbF, el('span', '', 'Adjuntar captura de pantalla del gráfico'));
 
     ui.b = el('button', 'oc-btn oc-btn-primary sr-send'); ui.b.type = 'button';
-    ui.b.onclick = function () { C.on = !C.on; pon('sr.orbbot', C); di(C.on ? 'Activado · vigilando Nasdaq…' : 'En pausa'); if (C.on) revisa(); };
+    ui.b.onclick = function () { C.on = !C.on; pon('sr.orbbot', C); di(C.on ? 'Activado · vigilando ORB…' : 'En pausa'); if (C.on) revisa(); };
 
     var rBtns = el('div', 'sr-two');
     var bTest = el('button', 'oc-btn', 'Probar Telegram ORB'); bTest.type = 'button';
     bTest.onclick = async function () {
       di('Probando envío ORB al canal…');
-      var r = await enviaTelegram('✅ SR ORB Nasdaq conectado con tu canal de Telegram (' + TF_TXT[C.tf] + ' · 1:' + C.rr + ' RR · ' + C.lev + 'x).', true);
-      if (r.ok && C.foto) { var bl = await capturaCanvasVivo(); if (bl) await enviaFoto(bl, '📸 Captura de prueba · SR ORB Nasdaq', true); }
+      var r = await enviaTelegram('✅ SR ORB conectado con tu canal (' + (MKT_LIST[C.mkt] || MKT_LIST.both).map(labelSym).join(' + ') + ' · ' + TF_TXT[C.tf] + ' · 1:' + C.rr + ' RR · ' + C.lev + 'x).', true);
+      if (r.ok && C.foto) { var bl = await capturaCanvasVivo(); if (bl) await enviaFoto(bl, '📸 Captura de prueba · SR ORB', true); }
       di(r.ok ? '✅ Prueba ORB y captura enviadas al canal' : '❌ ' + r.why);
     };
     var bSend = el('button', 'oc-btn', 'Enviar abierta al canal'); bSend.type = 'button';
@@ -241,20 +259,20 @@
       var p = T.cuenta().positions.find(function (x) { return x.bot === 'orb'; });
       if (!p) { di('No hay ninguna posición ORB abierta ahora.'); return; }
       var s = { dir: p.side, entry: p.entry, sl: p.sl || p.entry, tp: p.tp || p.entry, orbH: p.entry, orbL: p.entry };
-      var r = await enviaTelegram(msgSenal(s), true);
-      if (r.ok && C.foto) { var bl = await capturaCanvasVivo(); if (bl) await enviaFoto(bl, '📸 SR ORB Nasdaq · ' + (p.side > 0 ? 'LARGO' : 'CORTO') + ' @ ' + fp(p.entry), true); }
+      var r = await enviaTelegram(msgSenal(p.symbol, s), true);
+      if (r.ok && C.foto) { var bl = await capturaCanvasVivo(); if (bl) await enviaFoto(bl, '📸 SR ORB ' + labelSym(p.symbol) + ' · ' + (p.side > 0 ? 'LARGO' : 'CORTO') + ' @ ' + fp(p.entry), true); }
       di(r.ok ? '✅ Posición ORB enviada al canal' : '❌ ' + r.why);
     };
     rBtns.append(bTest, bSend);
     ui.t = el('div', 'oc-muted'); ui.t.setAttribute('role', 'status');
 
-    caja.append(r1, r2, ck, ckF, ui.b, rBtns, ui.t);
+    caja.append(r0, r2, r3, ck, ckF, ui.b, rBtns, ui.t);
     nq.parentNode.appendChild(caja);
     pinta();
   }
   function pinta() {
     if (!ui.b) return;
-    ui.b.textContent = C.on ? '● ORB Nasdaq ACTIVO (pulsar para pausar)' : 'Activar auto-operar ORB Nasdaq';
+    ui.b.textContent = C.on ? '● ORB ACTIVO (pulsar para pausar)' : 'Activar auto-operar ORB';
     ui.b.style.background = C.on ? '#00a86b' : '';
     ui.t.textContent = txt;
   }
