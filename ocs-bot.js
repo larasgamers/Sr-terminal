@@ -93,10 +93,11 @@
     return { state: state, open: tr, score: score[n - 1] || 0 };
   }
 
-  var T, C = { on: false, mkt: 'btc', tf: '60', sens: 'med', riesgo: 1, lev: 10, tg: true }, S = { hechas: {}, meta: {}, tpNotif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
+  var T, C = { on: false, mkt: 'btc', tf: '60', sens: 'med', riesgo: 1, lev: 50, levSet50: true, tg: true }, S = { hechas: {}, meta: {}, tpNotif: {} }, txt = 'En pausa', ocupado = false, caja = null, ui = {};
   var lee = function (k, o) { try { Object.assign(o, JSON.parse(localStorage.getItem(k))); } catch (e) {} };
   var pon = function (k, o) { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
   lee('sr.ocsbot', C); lee('sr.ocsbot.estado', S);
+  if (!C.levSet50) { C.lev = 50; C.levSet50 = true; pon('sr.ocsbot', C); }
   if (!S.meta) S.meta = {}; if (!S.tpNotif) S.tpNotif = {};
   var dec = function (p) { return p >= 1000 ? 2 : p >= 10 ? 3 : p >= 1 ? 4 : 5; };
   var fp = function (p) { return Number(p).toFixed(dec(Math.abs(p))); };
@@ -245,6 +246,10 @@
       sel('Sensibilidad', C.sens, [['high', 'Alta'], ['med', 'Media'], ['low', 'Baja (más filtro)']], function (v) { C.sens = v; }),
       sel('Riesgo / op', C.riesgo, [['0.5', '0,5 %'], ['1', '1 %'], ['2', '2 %']], function (v) { C.riesgo = +v; })
     );
+    var row3 = el('div', 'sr-two');
+    row3.append(
+      sel('Apalancamiento', C.lev, [['10', '10x'], ['20', '20x'], ['25', '25x'], ['50', '50x (fijo)'], ['75', '75x'], ['100', '100x']], function (v) { C.lev = +v; })
+    );
 
     var ck = el('label', 'oc-check'), cb = el('input'); cb.type = 'checkbox'; cb.checked = !!C.tg;
     cb.onchange = function () { C.tg = cb.checked; pon('sr.ocsbot', C); };
@@ -273,7 +278,7 @@
     rowBtns.append(bTest, bResend);
     ui.t = el('div', 'oc-muted'); ui.t.setAttribute('role', 'status');
 
-    caja.append(row1, row2, ck, ui.b, rowBtns, ui.t);
+    caja.append(row1, row2, row3, ck, ui.b, rowBtns, ui.t);
     nq.parentNode.insertBefore(caja, nq.nextSibling);
     pinta();
   }
